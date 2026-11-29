@@ -30,6 +30,7 @@ No exported identifier changes; two behaviours do.
 ### Testing
 
 - A refused and a negatively terminated control with a full go-mms report queue; interleaved segments of two RptIDs; the cap on partial reports; the shared budget; a time limit per RptID; dropped mismatched segments.
+- Segments whose values, data references or reason codes do not match their inclusion bit string are dropped; dropping an RptID without a partial report counts nothing.
 
 ---
 
