@@ -256,7 +256,7 @@ func TestSpec_7_2_17_2_2_16_TimeOfEntryFromClock(t *testing.T) {
 	if r := recvReport(t, sub); !nearStamp(r.Timestamp, clockStamp) {
 		t.Errorf("report TimeStamp = %v, want %v", r.Timestamp, clockStamp)
 	}
-	if ms, _ := rawRead(t, c, specBRCB+"$TimeOfEntry").BinaryTime(); !nearStamp(time.UnixMilli(ms), clockStamp) {
+	if ms, _ := rawRead(t, c, specBRCB+"$TimeofEntry").BinaryTime(); !nearStamp(time.UnixMilli(ms), clockStamp) {
 		t.Errorf("TimeOfEntry = %d ms, want %d", ms, clockStamp.UnixMilli())
 	}
 	// GI and integrity entries (snapshots) and an unset entry time.

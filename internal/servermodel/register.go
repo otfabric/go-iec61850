@@ -69,7 +69,7 @@ var btypeToMMS = map[string]mms.TypeSpec{
 	"Check":        {Type: mms.ValueTypeBitString, Size: 2},
 	"OptFlds":      {Type: mms.ValueTypeBitString, Size: 10},
 	"TrgOps":       {Type: mms.ValueTypeBitString, Size: 6},
-	"EntryTime":    {Type: mms.ValueTypeBinaryTime},
+	"EntryTime":    {Type: mms.ValueTypeBinaryTime, Size: 6},
 	// The remaining basic types of IEC 61850-6 (tPredefinedBasicTypeEnum)
 	// that a model may use for service-tracking and control-block
 	// attributes. EntryID is an 8-octet OCTET STRING (IEC 61850-8-1
@@ -1157,7 +1157,9 @@ func buildRCBFields(rpt *ReportDef, rptID, ldName, lnName string) []rcbField {
 		fields = append(fields,
 			rcbField{"PurgeBuf", mms.TypeSpec{Type: mms.ValueTypeBoolean}, mms.NewBoolean(false)},
 			rcbField{"EntryID", mms.TypeSpec{Type: mms.ValueTypeOctetString, Size: 8}, mms.NewOctetString(make([]byte, 8))},
-			rcbField{"TimeOfEntry", mms.TypeSpec{Type: mms.ValueTypeBinaryTime}, emptyBinaryTime()},
+			// IEC 61850-8-1 Table 61 (and libiec61850) name the BRCB MMS
+			// component "TimeofEntry" (lowercase 'o') with 6-octet Btime6.
+			rcbField{"TimeofEntry", mms.TypeSpec{Type: mms.ValueTypeBinaryTime, Size: 6}, emptyBinaryTime()},
 		)
 	}
 	return fields
@@ -1187,7 +1189,7 @@ func rcbOptFields(rpt *ReportDef) OptFieldsDef {
 // (IEC 61850-8-1 Table 61/63 "May not be written"; IEC 61850-7-2 Table 37
 // "r"). go-mms answers a write with object-access-denied (8-1
 // §8.1.3.4.4.2).
-var rcbReadOnly = map[string]bool{"ConfRev": true, "SqNum": true, "TimeOfEntry": true, "Owner": true}
+var rcbReadOnly = map[string]bool{"ConfRev": true, "SqNum": true, "TimeofEntry": true, "TimeOfEntry": true, "Owner": true}
 
 // rcbWriteErr is the DataAccessError for a write whose type or size does
 // not match the RCB attribute (IEC 61850-8-1 §8.1.3.4.4.2, Table 23
