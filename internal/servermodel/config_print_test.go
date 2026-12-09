@@ -66,7 +66,7 @@ func TestGenerateMMS_NestedObjectsAndAttributes(t *testing.T) {
 		"  urcb: IEDLD1/MMXU1$RP$urcb01  store=IEDLD1/MMXU1$RP$urcb01  datSet=dsMX\n",
 		"    sub: MMXU1$RP$urcb01$Resv  store=IEDLD1/MMXU1$RP$urcb01$Resv\n",
 		"  brcb: IEDLD1/MMXU1$BR$brcb01  store=IEDLD1/MMXU1$BR$brcb01  datSet=dsMX\n",
-		"    sub: MMXU1$BR$brcb01$TimeOfEntry  store=IEDLD1/MMXU1$BR$brcb01$TimeOfEntry\n",
+		"    sub: MMXU1$BR$brcb01$TimeofEntry  store=IEDLD1/MMXU1$BR$brcb01$TimeofEntry\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q\n---\n%s", want, out)
