@@ -64,6 +64,11 @@ migrate. The release notes are in [RELEASE.md](../RELEASE.md).
   an anomaly, and `rsession`'s `OnReject` (apart from its `Logger`). A
   `Metrics`, and an `OnReject` with a `slog.Handler`, can therefore be
   called from two goroutines at once: guard the state they share.
+- go-mms v1.27.0: one source has at most `MMS.MaxAssociationsPerSource`
+  and 8 more connections waiting for their association request; an
+  `iso.Listener` handshakes with at most 128 connections together; `Close`
+  under TLS takes at most about 500 ms. See go-mms docs/upgrading.md (To
+  v1.27.0).
 
 **Who notices.** Servers whose `Authorizer` takes longer than 5 s, or
 waits for something that may not come: those operations are now refused
