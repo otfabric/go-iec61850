@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -113,12 +114,21 @@ type Server struct {
 	gaveUpCh   chan struct{}
 	gaveUpOnce sync.Once
 
-	// maxConns bounds conns (ServerOptions.MaxConnections, default
-	// filled in).
-	maxConns int
+	// maxConns bounds connsServed, the connections of conns that are
+	// served (ServerOptions.MaxConnections, default filled in); connsBy
+	// counts those of each source (connSource), at most maxConnsSource
+	// each. The others of conns, which are at most connHeadroom more than
+	// maxConns in all, are being checked or refused. connsServed and connsBy are guarded by lnMu.
+	maxConns       int
+	connsServed    int
+	connsBy        map[string]int
+	maxConnsSource int
 
 	// Counters of Stats.
 	connsRefused atomic.Uint64
+	// refusedTotal and refusedSource log the first refusal of each kind as
+	// a warning (countRefused).
+	refusedTotal, refusedSource sync.Once
 	// refusedCloses holds the places of the Closes of refused transports
 	// (closeRefused); refusedClosesRunning counts those that run.
 	refusedCloses        chan struct{}
@@ -384,6 +394,13 @@ type ServerOptions struct {
 	// [ServerStats.ConnectionsRefused]. Connections given to
 	// [Server.Serve] by the caller are not counted.
 	//
+	// One source (an IPv4 address, an IPv6 /64, or all connections without
+	// a remote address together) holds at most twice its share of the
+	// associations (below) and 8 more of them, 24 by default, and always
+	// fewer than MaxConnections when that is above 1, so that a peer that
+	// connects and sends nothing leaves places for others. A connection
+	// beyond it is closed and counted the same way (since v1.38.0).
+	//
 	// It is also the bound on the associations the server holds at a
 	// time, those of connections given to [Server.Serve] included, unless
 	// MMS.MaxAssociations is set ([mms.ServerOptions]). That bound is at
@@ -490,14 +507,16 @@ type ServerStats struct {
 	Connections int
 
 	// ConnectionsRefused counts the connections closed at once because
-	// [ServerOptions.MaxConnections] were served.
+	// [ServerOptions.MaxConnections] were served, or as many of their
+	// source as it may hold (since v1.38.0).
 	ConnectionsRefused uint64
 
 	// RefusedClosesRunning is the number of connections ListenAndServe
 	// refused whose transport's Close has not returned. They are closed
-	// off the accept loop; with [ServerOptions.MaxConnections] of them
-	// running no further connection is accepted until one returns. Since
-	// v1.37.0.
+	// off the accept loop. With [ServerOptions.MaxConnections] of them
+	// running, further refused connections wait to be closed, until they
+	// and the served ones are 16 more than MaxConnections (since v1.38.0);
+	// then no further one is accepted until one returns. Since v1.37.0.
 	RefusedClosesRunning int
 
 	// CallbacksRecovered counts the calls of application code (hooks,
@@ -618,7 +637,7 @@ type ServerStats struct {
 // goroutine.
 func (s *Server) Stats() ServerStats {
 	s.lnMu.Lock()
-	n := len(s.conns)
+	n := s.connsServed
 	s.lnMu.Unlock()
 	ost, flushAbandoned := s.observers.stats()
 	st := ServerStats{
@@ -819,6 +838,7 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 		reportBufferStage:  opts.ReportBufferStage,
 		minIntgPd:          minIntgPdMillis(opts.MinIntegrityPeriod),
 		maxConns:           maxConns,
+		maxConnsSource:     connsPerSource(maxConns, sec.maxPendingSource),
 		refusedCloses:      make(chan struct{}, maxConns),
 		cb:                 cb,
 		sec:                sec,
@@ -1428,11 +1448,7 @@ func (s *Server) MMS() *mms.Server {
 // v1.25.0).
 func (s *Server) Serve(ctx context.Context, conn mms.Transport) (err error) {
 	ev := ConnectionEvent{}
-	if ra, ok := conn.(mms.RemoteAddrTransport); ok {
-		if a := ra.RemoteAddr(); a != nil {
-			ev.RemoteAddr = a.String()
-		}
-	}
+	ev.RemoteAddr = s.remoteAddrOf(conn)
 	// The end of the association is handled by a deferred function, so
 	// that it runs also when application code called on this goroutine
 	// (a hook, a handler, the Authorizer) calls runtime.Goexit: go-mms
@@ -1494,8 +1510,8 @@ func (s *Server) Serve(ctx context.Context, conn mms.Transport) (err error) {
 //
 // Each accepted connection is handled by [Server.Serve] in its own
 // goroutine, which ensures that connection lifecycle hooks are invoked.
-// At most [ServerOptions.MaxConnections] are served at once; a connection
-// beyond that is closed at once. A temporary accept error is retried
+// At most [ServerOptions.MaxConnections] are served at once, and of one
+// source fewer; a connection beyond that is closed at once. A temporary accept error is retried
 // after a pause that starts at 5 ms and doubles up to 1 s.
 //
 // ListenAndServe returns after the connection goroutines it started have
@@ -1591,17 +1607,13 @@ func (s *Server) listenAndServeWithHooks(ctx context.Context, ln mms.TransportLi
 		s.lnMu.Lock()
 		if s.shutdown {
 			s.lnMu.Unlock()
-			s.closeRefused(ctx, down, transport)
+			s.closeRefused(ctx, down, transport, true)
 			return mms.ErrServerClosed
 		}
-		if len(s.conns) >= s.maxConns {
+		if len(s.conns) >= s.maxConns+connHeadroom {
 			s.lnMu.Unlock()
-			s.closeRefused(ctx, down, transport)
-			if s.connsRefused.Add(1) == 1 {
-				s.logger.Warn("iec61850: connection refused: MaxConnections served", "max", s.maxConns)
-			} else {
-				s.logger.Debug("iec61850: connection refused: MaxConnections served", "max", s.maxConns)
-			}
+			s.closeRefused(ctx, down, transport, true)
+			s.countRefused(&s.refusedTotal, "iec61850: connection refused: MaxConnections served", "max", s.maxConns)
 			continue
 		}
 		if s.conns == nil {
@@ -1626,7 +1638,29 @@ func (s *Server) listenAndServeWithHooks(ctx context.Context, ln mms.TransportLi
 				s.lnMu.Unlock()
 				close(sc.done)
 			}()
-			defer func() { _ = transport.Close() }()
+			// The place among MaxConnections is given back once the
+			// transport's Close has returned.
+			var src string
+			taken, refused := false, false
+			defer func() {
+				if taken {
+					s.releaseConn(src)
+				}
+			}()
+			defer func() {
+				if !refused {
+					_ = transport.Close()
+				}
+			}()
+			// The address comes from the transport, which may be the
+			// application's: it is asked here, not on the accept loop.
+			remote := s.remoteAddrOf(transport)
+			src = connSource(remote)
+			if taken = s.takeConn(src, remote); !taken {
+				refused = true
+				s.closeRefused(connCtx, down, transport, false)
+				return
+			}
 			if serveErr := s.Serve(connCtx, transport); serveErr != nil {
 				s.logger.Debug("iec61850: connection closed", "error", serveErr)
 			}
@@ -1634,17 +1668,108 @@ func (s *Server) listenAndServeWithHooks(ctx context.Context, ln mms.TransportLi
 	}
 }
 
+// countRefused counts a connection that ListenAndServe refused and logs
+// it: the first of its kind (first) as a warning.
+func (s *Server) countRefused(first *sync.Once, msg string, args ...any) {
+	s.connsRefused.Add(1)
+	level := slog.LevelDebug
+	first.Do(func() { level = slog.LevelWarn })
+	s.logger.Log(context.Background(), level, msg, args...)
+}
+
+// remoteAddrOf returns the remote address of conn, "" for none. A panic of
+// the transport's RemoteAddr is recovered and counted: it then has none.
+func (s *Server) remoteAddrOf(conn mms.Transport) (remote string) {
+	defer func() {
+		if r := recover(); r != nil {
+			_ = s.cb.recovered("Transport.RemoteAddr", r)
+			remote = ""
+		}
+	}()
+	if ra, ok := conn.(mms.RemoteAddrTransport); ok {
+		if a := ra.RemoteAddr(); a != nil {
+			remote = a.String()
+		}
+	}
+	return remote
+}
+
+// connSource is the source a connection from remote is counted against,
+// grouped as go-mms groups associations: an IPv4 address, an IPv6 /64,
+// another host as it is, and "" for all connections without an address.
+func connSource(remote string) string {
+	host := remote
+	if h, _, err := net.SplitHostPort(remote); err == nil {
+		host = h
+	}
+	if p := sourceOf(net.JoinHostPort(host, "0")); p.IsValid() {
+		return p.String()
+	}
+	return host
+}
+
+// connHeadroom is how many connections beyond MaxConnections may be open
+// while they are checked and refused, so that a source that connects again
+// and again does not take, for the moment its connections are refused, the
+// places left for others.
+const connHeadroom = 16
+
+// connsPerSource is how many of maxConns connections one source may hold
+// when its share of the associations is share: as many connections as go-mms
+// lets it associate and wait for an association (its share, and its share
+// and 8 more), and at least one less than all.
+func connsPerSource(maxConns, share int) int {
+	return max(1, min(2*share+8, maxConns-1))
+}
+
+// takeConn takes a place of MaxConnections for a connection from remote,
+// whose source is src. It counts the refusal and reports false when src
+// holds maxConnsSource of them, or all are taken.
+func (s *Server) takeConn(src, remote string) bool {
+	s.lnMu.Lock()
+	bySource, all := s.connsBy[src] >= s.maxConnsSource, s.connsServed >= s.maxConns
+	if !bySource && !all {
+		if s.connsBy == nil {
+			s.connsBy = make(map[string]int)
+		}
+		s.connsBy[src]++
+		s.connsServed++
+	}
+	s.lnMu.Unlock()
+	switch {
+	case all:
+		s.countRefused(&s.refusedTotal, "iec61850: connection refused: MaxConnections served", "max", s.maxConns)
+	case bySource:
+		s.countRefused(&s.refusedSource, "iec61850: connection refused: its source holds its share of MaxConnections", "max", s.maxConnsSource, "remote", remote)
+	}
+	return !bySource && !all
+}
+
+// releaseConn gives back the place takeConn took.
+func (s *Server) releaseConn(src string) {
+	s.lnMu.Lock()
+	defer s.lnMu.Unlock()
+	s.connsServed--
+	if s.connsBy[src]--; s.connsBy[src] == 0 {
+		delete(s.connsBy, src)
+	}
+}
+
 // closeRefused closes a transport that ListenAndServe does not serve, on
 // a goroutine of its own, so that a Close that does not return holds
 // neither the accept loop nor Shutdown. At most MaxConnections of them
 // run: with that many, closeRefused waits until one returns, or until
-// ListenAndServe is to return (one more then runs).
-func (s *Server) closeRefused(ctx context.Context, down <-chan struct{}, t mms.Transport) {
+// ListenAndServe is to return (those that wait then run too). It is called
+// on a connection's own goroutine, which waits in its place of conns, and
+// on the accept loop (accepting) when those are all taken.
+func (s *Server) closeRefused(ctx context.Context, down <-chan struct{}, t mms.Transport, accepting bool) {
 	placed := true
 	select {
 	case s.refusedCloses <- struct{}{}:
 	default:
-		s.logger.Warn("iec61850: accepting no connection: the Close of MaxConnections refused ones has not returned", "max", s.maxConns)
+		if accepting {
+			s.logger.Warn("iec61850: accepting no connection: the Close of MaxConnections refused ones has not returned", "max", s.maxConns)
+		}
 		select {
 		case s.refusedCloses <- struct{}{}:
 		case <-ctx.Done():
