@@ -216,7 +216,7 @@ from a peer stack is listed in [INTEROP.md](INTEROP.md) and
   restart only with a later `T`, so the states of a publisher whose clock
   restarted at the same or an earlier time are out of order, not
   delivered, until the stream times out (`EventTimeout`); its next frame
-  is then a restart (since v1.36.0; before, they stayed out of order
+  is then a restart (since v1.37.0; before, they stayed out of order
   until stNum passed the last accepted one). A publisher whose `Clock` or transport calls
   `runtime.Goexit` stops and is closed; its control block's GoEna or
   SvEna stays as it was.

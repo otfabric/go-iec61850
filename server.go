@@ -421,7 +421,7 @@ type ServerOptions struct {
 	// [DefaultAuthorizeTimeout] (5 s); a negative value, or one above
 	// [MaxAuthorizeTimeout] (1 minute), is refused by [NewServer]
 	// ([ErrInvalidArgument]). No value waits without a bound. Since
-	// v1.36.0; before, the server waited for the Authorizer until it
+	// v1.37.0; before, the server waited for the Authorizer until it
 	// returned or [Server.Shutdown] stopped waiting.
 	AuthorizeTimeout time.Duration
 
@@ -538,7 +538,7 @@ type ServerStats struct {
 	// (OnExecute, a time-activated operate and its checks, the travel of
 	// a normal-security operate) that Close or Shutdown stopped waiting
 	// for at their bound, each once; ControlTasksAbandonedRunning is how
-	// many of them have not returned yet. Since v1.36.0 (before, counted
+	// many of them have not returned yet. Since v1.37.0 (before, counted
 	// internally and logged only).
 	ControlTasksAbandoned        uint64
 	ControlTasksAbandonedRunning int
@@ -548,7 +548,7 @@ type ServerStats struct {
 	// engine, which does not wait for them (they run on the goroutine of
 	// the association that wrote), each once;
 	// SettingGroupCallbacksAbandonedRunning is how many of them have not
-	// returned yet. Since v1.36.0 (before, counted internally and logged
+	// returned yet. Since v1.37.0 (before, counted internally and logged
 	// only).
 	SettingGroupCallbacksAbandoned        uint64
 	SettingGroupCallbacksAbandonedRunning int
@@ -557,7 +557,7 @@ type ServerStats struct {
 	// engine that Close, Shutdown or [ReportEngine.Stop] stopped waiting
 	// for at their bound, held by an application [ReportBuffer], each
 	// once; ReportBufferCallsAbandonedRunning is how many of them have
-	// not returned yet. Since v1.36.0 (before, logged only).
+	// not returned yet. Since v1.37.0 (before, logged only).
 	ReportBufferCallsAbandoned        uint64
 	ReportBufferCallsAbandonedRunning int
 
@@ -567,14 +567,14 @@ type ServerStats struct {
 	// bound: at Close, Shutdown, [GOOSEEngine.Stop], [SVEngine.Stop], or
 	// GoEna or SvEna set to false; each once.
 	// PublisherCallsAbandonedRunning is how many of them have not
-	// returned yet. Since v1.36.0 (before, logged only).
+	// returned yet. Since v1.37.0 (before, logged only).
 	PublisherCallsAbandoned        uint64
 	PublisherCallsAbandonedRunning int
 
 	// ClockCallsAbandoned counts the calls of [ServerOptions].Clock that
 	// Close or Shutdown stopped waiting for at their bound, each once;
 	// ClockCallsAbandonedRunning is how many of them have not returned
-	// yet. Since v1.36.0.
+	// yet. Since v1.37.0.
 	ClockCallsAbandoned        uint64
 	ClockCallsAbandonedRunning int
 
@@ -587,7 +587,7 @@ type ServerStats struct {
 	// have returned since (their decision was discarded);
 	// AuthorizerNotCalled the operations refused without calling the
 	// Authorizer because an abandoned call for their association still
-	// ran. Since v1.36.0.
+	// ran. Since v1.37.0.
 	AuthorizerAbandoned        uint64
 	AuthorizerAbandonedRunning int
 	AuthorizerLate             uint64
@@ -1092,7 +1092,7 @@ func (s *Server) close(ctx context.Context) error {
 	}
 	// The publishers are closed within ctx: a Transport or SV Source
 	// that does not return is abandoned, counted and logged by the engine
-	// (before v1.32.0 Close waited for it without a bound; before v1.36.0
+	// (before v1.32.0 Close waited for it without a bound; before v1.37.0
 	// it was logged only).
 	for _, e := range s.publishingEngines() {
 		if perr := e.stop(ctx); perr != nil && err == nil {
@@ -1108,7 +1108,7 @@ func (s *Server) close(ctx context.Context) error {
 		}
 	}
 	// A call of ServerOptions.Clock in progress is waited for within ctx
-	// (since v1.36.0).
+	// (since v1.37.0).
 	if c, ok := s.sampled.loaded(); ok {
 		if cerr := c.s.Wait(ctx); cerr != nil {
 			s.logger.Warn("iec61850: close stopped waiting for the Clock", "error", cerr)

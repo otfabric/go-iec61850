@@ -22,7 +22,7 @@ import (
 // was called instead, and the goroutine is counted in
 // ConnectionsAbandoned. Close returns within its 5 s. The times are the
 // fake time of the synctest bubble. (An Authorizer that does not return
-// no longer holds the connection goroutine since v1.36.0: the request
+// no longer holds the connection goroutine since v1.37.0: the request
 // stops waiting for it at ServerOptions.AuthorizeTimeout; see
 // authorize_bound_test.go.)
 func TestConnectionHeld_CloseAndShutdownBounded(t *testing.T) {

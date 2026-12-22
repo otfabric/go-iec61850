@@ -78,7 +78,7 @@ func (r *logRecorder) count(msg string) int {
 
 // libraryWaiters returns the goroutines of the library that wait for the
 // goroutines an engine stop stopped waiting for: the helper goroutines
-// that ran sync.WaitGroup.Wait for a bounded wait before v1.36.0.
+// that ran sync.WaitGroup.Wait for a bounded wait before v1.37.0.
 func libraryWaiters() int {
 	buf := make([]byte, 1<<20)
 	for {

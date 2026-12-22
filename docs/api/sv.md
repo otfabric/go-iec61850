@@ -105,7 +105,7 @@ DefaultASDUQueue is the default of SubscriptionConfig.ASDUQueue: the number of r
 const DefaultCloseTimeout = 5 * time.Second
 ```
 
-DefaultCloseTimeout bounds how long [Subscription.Close](#func-subscription-close) and [Subscriber.Close](#func-subscriber-close) wait for an OnASDU call in progress to return, and how long [Publisher.Close](#func-publisher-close) and [Publisher.CloseContext](#func-publisher-closecontext) drain the publisher (since v1.36.0).
+DefaultCloseTimeout bounds how long [Subscription.Close](#func-subscription-close) and [Subscriber.Close](#func-subscriber-close) wait for an OnASDU call in progress to return, and how long [Publisher.Close](#func-publisher-close) and [Publisher.CloseContext](#func-publisher-closecontext) drain the publisher (since v1.37.0).
 
 ```go
 const DefaultDecodeErrorQueue = 64
@@ -1139,7 +1139,7 @@ CloseContext stops Run, as Close does, and drains the publisher within a bound: 
 
 Called from the Transport's Send or the Source, it does not wait for the Run it is called from; called from a Metrics method or the Logger's handler, it does not wait for that call's queue. CloseContext is safe to call more than once and from several goroutines; each call waits as above, and a Run is counted as abandoned once.
 
-Since v1.36.0. Before, Close did not wait: the observations queued were delivered after it returned, and a Send or Source call that did not return was counted nowhere.
+Since v1.37.0. Before, Close did not wait: the observations queued were delivered after it returned, and a Send or Source call that did not return was counted nowhere.
 
 #### func (Publisher) Config
 
@@ -1371,14 +1371,14 @@ type PublisherState struct {
 	// SendAbandoned counts the Runs that a [Publisher.CloseContext] (or
 	// Close) stopped waiting for at its bound, held by the Transport's
 	// Send or the Source; it only grows. SendAbandonedRunning is how many
-	// of them have not returned yet. Since v1.36.0.
+	// of them have not returned yet. Since v1.37.0.
 	SendAbandoned        uint64
 	SendAbandonedRunning int
 
 	// ClockAbandoned counts the calls of PublisherConfig.Clock (or Now)
 	// that a [Publisher.CloseContext] (or Close) stopped waiting for at
 	// its bound; it only grows. ClockAbandonedRunning is how many of them
-	// have not returned yet. Since v1.36.0.
+	// have not returned yet. Since v1.37.0.
 	ClockAbandoned        uint64
 	ClockAbandonedRunning int
 }
@@ -1692,7 +1692,7 @@ CheckTimeouts runs one timeout check (Run calls it periodically).
 func (s *Subscriber) Close() error
 ```
 
-Close stops Run and closes every subscription. It does not close the transport. Run returns nil, also when it is waiting for a frame on a transport that delivers none: Close ends the context Run gives to the transport's Recv. Close does not wait for Run to return. It waits for the OnASDU calls in progress as [Subscription.Close](#func-subscription-close) does, and stops the OnDecodeError calls and waits for those queued (see [SubscriberConfig.DecodeErrorQueue](#func-subscriberconfig-decodeerrorqueue)), and waits for a call of SubscriberConfig.Now in progress (since v1.36.0; one that has not returned is counted in [SubscriberCounters](#type-subscribercounters).ClockAbandoned), at most DefaultCloseTimeout in all, and then returns [context.DeadlineExceeded](https://pkg.go.dev/context#DeadlineExceeded). Close is safe to call more than once and from multiple goroutines, OnASDU and OnDecodeError included.
+Close stops Run and closes every subscription. It does not close the transport. Run returns nil, also when it is waiting for a frame on a transport that delivers none: Close ends the context Run gives to the transport's Recv. Close does not wait for Run to return. It waits for the OnASDU calls in progress as [Subscription.Close](#func-subscription-close) does, and stops the OnDecodeError calls and waits for those queued (see [SubscriberConfig.DecodeErrorQueue](#func-subscriberconfig-decodeerrorqueue)), and waits for a call of SubscriberConfig.Now in progress (since v1.37.0; one that has not returned is counted in [SubscriberCounters](#type-subscribercounters).ClockAbandoned), at most DefaultCloseTimeout in all, and then returns [context.DeadlineExceeded](https://pkg.go.dev/context#DeadlineExceeded). Close is safe to call more than once and from multiple goroutines, OnASDU and OnDecodeError included.
 
 #### func (Subscriber) Counters
 
@@ -1871,7 +1871,7 @@ type SubscriberCounters struct {
 	// ClockAbandoned counts the calls of SubscriberConfig.Now that a
 	// Close stopped waiting for at its bound; it only grows.
 	// ClockAbandonedRunning is how many of them have not returned yet.
-	// Since v1.36.0.
+	// Since v1.37.0.
 	ClockAbandoned        uint64
 	ClockAbandonedRunning int
 }

@@ -242,7 +242,7 @@ func (e *GOOSEEngine) SetEnabled(ref string, enabled bool) error {
 // frames, Metrics calls and log records still queued then are dropped and
 // counted, and a Transport call that has not returned is abandoned,
 // counted in [ServerStats].PublisherCallsAbandoned and, until it returns,
-// PublisherCallsAbandonedRunning, and logged at Warn (since v1.36.0;
+// PublisherCallsAbandonedRunning, and logged at Warn (since v1.37.0;
 // before, Stop did not wait for the Transport, Metrics and Logger calls
 // and counted none).
 func (e *GOOSEEngine) Stop() {

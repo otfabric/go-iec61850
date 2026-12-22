@@ -24,11 +24,11 @@ import (
 var ErrDecisionEnded = mms.ErrDecisionEnded
 
 // DefaultAuthorizeTimeout is the bound of a call of the [Authorizer] when
-// [ServerOptions].AuthorizeTimeout is zero. Since v1.36.0.
+// [ServerOptions].AuthorizeTimeout is zero. Since v1.37.0.
 const DefaultAuthorizeTimeout = 5 * time.Second
 
 // MaxAuthorizeTimeout is the largest [ServerOptions].AuthorizeTimeout:
-// [NewServer] refuses a larger one. Since v1.36.0.
+// [NewServer] refuses a larger one. Since v1.37.0.
 const MaxAuthorizeTimeout = time.Minute
 
 // ErrDecisionTimedOut is matched by the reason of an operation the server
@@ -37,7 +37,7 @@ const MaxAuthorizeTimeout = time.Minute
 // because a call of it for the same association that had not returned
 // within its bound still ran. Such an operation is refused like any other
 // refusal of the Authorizer. It is [mms.ErrDecisionTimedOut]: the
-// refusals of go-mms's own bound match it too. Since v1.36.0.
+// refusals of go-mms's own bound match it too. Since v1.37.0.
 var ErrDecisionTimedOut = mms.ErrDecisionTimedOut
 
 // ACSIService is the IEC 61850-7-2 service of an [AuthorizationRequest]
@@ -238,7 +238,7 @@ func (s ACSIService) String() string {
 // AuthorizerAbandonedRunning, and logged at Warn; the association's
 // further operations are refused without calling the Authorizer while it
 // runs (AuthorizerNotCalled), and what it returns is discarded
-// (AuthorizerLate). Before v1.36.0 the
+// (AuthorizerLate). Before v1.37.0 the
 // request waited for it until it returned or [Server.Shutdown] stopped
 // waiting.
 //

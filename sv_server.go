@@ -242,7 +242,7 @@ func (e *SVEngine) SetEnabled(ref string, enabled bool) error {
 // publisher whose Transport or Source does not return is abandoned (it
 // ends when the call returns), counted in
 // [ServerStats].PublisherCallsAbandoned and, until it returns,
-// PublisherCallsAbandonedRunning, and logged at Warn (since v1.36.0;
+// PublisherCallsAbandonedRunning, and logged at Warn (since v1.37.0;
 // before, only logged). Before v1.32.0 Stop waited for them without a
 // bound.
 func (e *SVEngine) Stop() {

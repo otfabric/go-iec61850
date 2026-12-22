@@ -13,7 +13,7 @@
 // the goroutine's stack while the work runs. Self walks the stack of the
 // calling goroutine with runtime.Callers and runtime.CallersFrames,
 // until the stack is exhausted, and compares the entry address of each
-// frame's function with the trampoline's (since v1.36.0; before, their
+// frame's function with the trampoline's (since v1.37.0; before, their
 // names).
 //
 // A frame identifies the kind, not the instance: two lanes delivering at

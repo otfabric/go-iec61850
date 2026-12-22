@@ -253,9 +253,9 @@ func (s *Server) EnableReports() *ReportEngine {
 // a goroutine held by application code that does not return (a
 // ReportBuffer) is left to end once that code returns, counted in
 // [ServerStats].ReportBufferCallsAbandoned and, until it returns,
-// ReportBufferCallsAbandonedRunning (since v1.36.0; before, only
+// ReportBufferCallsAbandonedRunning (since v1.37.0; before, only
 // logged), and Stop logs that it stopped waiting. No goroutine of the
-// library waits for it (before v1.36.0 one did, until it returned).
+// library waits for it (before v1.37.0 one did, until it returned).
 func (re *ReportEngine) Stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), closeTaskBudget)
 	defer cancel()

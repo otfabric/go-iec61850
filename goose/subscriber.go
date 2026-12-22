@@ -52,7 +52,7 @@ const (
 	// EventOutOfOrder reports a message older than the last accepted
 	// one. The message is not delivered, and it neither refreshes the
 	// stream's TimeAllowedToLive supervision nor sets its status (since
-	// v1.36.0; before, it did both and the status stayed
+	// v1.37.0; before, it did both and the status stayed
 	// [StatusOK]).
 	EventOutOfOrder
 
@@ -67,7 +67,7 @@ const (
 	// TimeAllowedToLive has passed: its frames are out of order until
 	// then, the stream reaches [StatusTimeout] ([EventTimeout]), and its
 	// next message with a lower stNum, or a lower sqNum of the same
-	// stNum, is a restart (since v1.36.0; before, its frames were out of
+	// stNum, is a restart (since v1.37.0; before, its frames were out of
 	// order until its stNum passed the last accepted one, and the status
 	// stayed [StatusOK]).
 	EventRestart
@@ -465,7 +465,7 @@ type SubscriberCounters struct {
 	// ClockAbandoned counts the calls of SubscriberConfig.Now that a
 	// Close stopped waiting for at its bound; it only grows.
 	// ClockAbandonedRunning is how many of them have not returned yet.
-	// Since v1.36.0.
+	// Since v1.37.0.
 	ClockAbandoned        uint64
 	ClockAbandonedRunning int
 }
@@ -639,7 +639,7 @@ func (s *Subscriber) HandleFrameFrom(raw []byte, from netip.AddrPort) {
 // Close may be called from a Handler: see [Subscription.Close].
 //
 // Close waits for the Handlers' goroutines, the OnDecodeError calls, a
-// call of SubscriberConfig.Now in progress (since v1.36.0) and the
+// call of SubscriberConfig.Now in progress (since v1.37.0) and the
 // Metrics calls and log records queued before it at most
 // [DefaultCloseTimeout] in all, as [Subscriber.CloseContext] does with a
 // context of that timeout, and then returns [context.DeadlineExceeded].
@@ -659,7 +659,7 @@ func (s *Subscriber) Close() error {
 // error. Observations still queued then are dropped and counted in
 // ObservationStats; those of frames handled after Close are dropped and
 // counted too; a call of Now that has not returned is counted in
-// [SubscriberCounters].ClockAbandoned (since v1.36.0). Called from a Metrics method or the
+// [SubscriberCounters].ClockAbandoned (since v1.37.0). Called from a Metrics method or the
 // Logger's handler, it does not wait for that call's queue.
 func (s *Subscriber) CloseContext(ctx context.Context) error {
 	s.mu.Lock()
@@ -867,7 +867,7 @@ func (sub *Subscription) Close() error {
 // [Subscriber.Close] wait for a Handler's goroutine to hand on the events
 // still queued and end. A Handler that ignores its subscription being
 // closed is abandoned after it, and counted. It also bounds
-// [Publisher.Close] and [Publisher.CloseContext] (since v1.36.0).
+// [Publisher.Close] and [Publisher.CloseContext] (since v1.37.0).
 const DefaultCloseTimeout = 5 * time.Second
 
 // CloseContext is [Subscription.Close] with a bound on the wait for the
@@ -1075,7 +1075,7 @@ func (sub *Subscription) processLocked(f *Frame, now time.Time, o *observations)
 	p := &f.PDU
 	// refresh restarts the supervision of the stream with this frame's
 	// TimeAllowedToLive. A frame the order rules reject (out of order)
-	// does not refresh it (since v1.36.0): a stream of which only such
+	// does not refresh it (since v1.37.0): a stream of which only such
 	// frames arrive reaches StatusTimeout when the TimeAllowedToLive of
 	// the last accepted frame has passed.
 	refresh := func() {
@@ -1116,7 +1116,7 @@ func (sub *Subscription) processLocked(f *Frame, now time.Time, o *observations)
 	// passed with no frame accepted since. A publisher that restarted
 	// with a T not after the last accepted one (its T went back) is then
 	// taken for a restart; while that TimeAllowedToLive runs, a lower
-	// stNum or sqNum needs a later T (since v1.36.0).
+	// stNum or sqNum needs a later T (since v1.37.0).
 	timedOut := st.have && st.sup.Status == StatusTimeout
 	if st.have {
 		switch {
@@ -1139,7 +1139,7 @@ func (sub *Subscription) processLocked(f *Frame, now time.Time, o *observations)
 				}
 			default:
 				// Rejected: neither the supervision nor the status
-				// changes (since v1.36.0).
+				// changes (since v1.37.0).
 				st.sup.OutOfOrder++
 				sub.emit(st, withKind(base, EventOutOfOrder), o)
 				return
@@ -1176,7 +1176,7 @@ func (sub *Subscription) processLocked(f *Frame, now time.Time, o *observations)
 			newState = true
 		default:
 			// Rejected: neither the supervision nor the status changes
-			// (since v1.36.0).
+			// (since v1.37.0).
 			st.sup.OutOfOrder++
 			sub.emit(st, withKind(base, EventOutOfOrder), o)
 			return

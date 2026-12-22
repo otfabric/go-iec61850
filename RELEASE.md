@@ -1,11 +1,11 @@
 # go-iec61850 Releases
 
-## v1.36.0
+## v1.37.0
 
-**Date:** 2026-12-06
-**Previous release:** v1.35.0
+**Date:** 2026-12-22
+**Previous release:** v1.36.0
 
-The `Authorizer` is bounded by the library at every decision point, and `Server.Close` and `Shutdown` count in `ServerStats` the application code they stop waiting for. GOOSE and SV publishers drain within a bound on `Close`, and a GOOSE stream of which only out-of-order frames arrive times out. A minor release under otfabric/engineering ADR-0021: three v1 behaviours change (see Breaking and [docs/upgrading.md](docs/upgrading.md#v1360-authorize-bounded-at-every-decision-close-counts-what-it-stops-waiting-for-publishers-drain-on-close)). Exported identifiers are only added (gorelease: compatible).
+The `Authorizer` is bounded by the library at every decision point, and `Server.Close` and `Shutdown` count in `ServerStats` the application code they stop waiting for. GOOSE and SV publishers drain within a bound on `Close`, and a GOOSE stream of which only out-of-order frames arrive times out. A minor release under otfabric/engineering ADR-0021: three v1 behaviours change (see Breaking and [docs/upgrading.md](docs/upgrading.md#v1370-authorize-bounded-at-every-decision-close-counts-what-it-stops-waiting-for-publishers-drain-on-close)). Exported identifiers are only added (gorelease: compatible).
 
 ### Breaking
 
@@ -13,7 +13,7 @@ The `Authorizer` is bounded by the library at every decision point, and `Server.
 - **`goose.Publisher.Close` and `sv.Publisher.Close` drain within a bound.** Before: `Close` stopped the publisher and returned at once; the frames and observations queued were sent after it returned, and a `Transport.Send`, SV `Source` or `Clock` call that did not return was counted nowhere. Now: `Close` is `CloseContext` with a context of `DefaultCloseTimeout` (5 s). It waits for the frames queued before it (GOOSE), for `Run` (SV), for a `Clock` call in progress and for the `Metrics` calls and log records queued, within its context and at most 5 s, and returns `context.DeadlineExceeded` when it stops waiting. The frames still queued are then dropped (`SendDropped`), and a call that has not returned is counted in `PublisherState.SendAbandoned` or `ClockAbandoned` (and `*Running` until it returns). Called from the publisher's own `Transport`, it does not wait for that call. Who notices: programs that close a publisher with frames queued on a slow `Transport`, or whose `Transport`, `Source` or `Clock` blocks: `Close` takes up to 5 s and returns an error. No option restores the old behaviour; a `CloseContext` with a context that has ended returns at once and drops what is queued.
 - **A GOOSE frame out of order no longer keeps its stream alive.** Before: a frame rejected as out of order (`EventOutOfOrder`) refreshed the stream's timeAllowedToLive supervision and set its status to `ok`, so a stream of which only such frames arrived, such as a publisher that restarted with a `T` that is not after its last one, stayed `ok` and its states were never delivered until stNum passed the last accepted one. Now: such a frame changes neither the supervision nor the status. The stream times out (`EventTimeout`, `StatusTimeout`) once the timeAllowedToLive of the last accepted frame has passed, and then a lower stNum, or a lower sqNum of the same stNum, is a restart (`EventRestart`) whatever its `T`. While that timeAllowedToLive runs, a lower stNum is a restart only with a later `T`, as in v1.34.1. Who notices: GOOSE subscribers of a publisher that restarts with a `T` that does not advance, which now see `timeout` and then `EventRestart` and its states, instead of `ok` and out-of-order frames; applications that count `EventOutOfOrder` frames as signs of life. A publisher's `T` must not go back across a restart (IEC 61850-7-2 18.2.3.5). No option restores the old behaviour.
 
-**Migration.** An `Authorizer` that needs longer sets `AuthorizeTimeout`, up to 1 min, and bounds its own remote calls within it. Read the new `ServerStats` and `PublisherState` fields with the others. See [docs/upgrading.md](docs/upgrading.md#v1360-authorize-bounded-at-every-decision-close-counts-what-it-stops-waiting-for-publishers-drain-on-close).
+**Migration.** An `Authorizer` that needs longer sets `AuthorizeTimeout`, up to 1 min, and bounds its own remote calls within it. Read the new `ServerStats` and `PublisherState` fields with the others. See [docs/upgrading.md](docs/upgrading.md#v1370-authorize-bounded-at-every-decision-close-counts-what-it-stops-waiting-for-publishers-drain-on-close).
 
 ### Fixed
 
@@ -32,7 +32,7 @@ The `Authorizer` is bounded by the library at every decision point, and `Server.
 
 ### Corrections to the v1.34.1 notes
 
-- v1.34.1 fixed [GHSA-m4g8-52pf-mmqp](https://github.com/otfabric/go-iec61850/security/advisories/GHSA-m4g8-52pf-mmqp) (published after the release); its notes did not name it. As a security fix it changed behaviour in a patch release, listed under Fixed only; this is its Breaking entry. **A lower stNum with an equal `T` is out of order.** Before (v1.34.0): a frame whose stNum went back to 0 or 1, with a `T` not older than that of the last accepted state, was a restart and was delivered as a new state. Now (v1.34.1): it is a restart only when its `T` is after that of the last accepted state, and otherwise out of order (`EventOutOfOrder`, not delivered); the `T` of a new state is at least the `T` before plus 2^-24 s. Who notices: subscribers of a publisher that restarts with an equal `T`, whose states are out of order (from v1.36.0 the stream times out first and its next frame is a restart, see Breaking), and readers of `T` who compare it with the clock to better than 2^-24 s.
+- v1.34.1 fixed [GHSA-m4g8-52pf-mmqp](https://github.com/otfabric/go-iec61850/security/advisories/GHSA-m4g8-52pf-mmqp) (published after the release); its notes did not name it. As a security fix it changed behaviour in a patch release, listed under Fixed only; this is its Breaking entry. **A lower stNum with an equal `T` is out of order.** Before (v1.34.0): a frame whose stNum went back to 0 or 1, with a `T` not older than that of the last accepted state, was a restart and was delivered as a new state. Now (v1.34.1): it is a restart only when its `T` is after that of the last accepted state, and otherwise out of order (`EventOutOfOrder`, not delivered); the `T` of a new state is at least the `T` before plus 2^-24 s. Who notices: subscribers of a publisher that restarts with an equal `T`, whose states are out of order (from v1.37.0 the stream times out first and its next frame is a restart, see Breaking), and readers of `T` who compare it with the clock to better than 2^-24 s.
 
 ### Corrections to the v1.33.0 notes
 
@@ -40,7 +40,7 @@ The `Authorizer` is bounded by the library at every decision point, and `Server.
 
 ### Documentation
 
-- `Authorizer`, `ServerOptions.AuthorizeTimeout`, `ServerStats`, `Server.Close`, `Server.Shutdown`, `goose.Publisher.Close`, `sv.Publisher.Close`, `EventOutOfOrder`, `EventRestart`; API.md, ERRORS.md (`ErrDecisionTimedOut`), OBSERVABILITY.md (counters), SECURITY.md (decision points, the Authorizer bound), GOOSE.md (supervision), KNOWN_LIMITATIONS.md (a publisher's `T` across a restart), TESTING.md (C1, C11; C12 no longer cites a test removed in v1.33.0), docs/upgrading.md: v1.36.0. docs/api regenerated.
+- `Authorizer`, `ServerOptions.AuthorizeTimeout`, `ServerStats`, `Server.Close`, `Server.Shutdown`, `goose.Publisher.Close`, `sv.Publisher.Close`, `EventOutOfOrder`, `EventRestart`; API.md, ERRORS.md (`ErrDecisionTimedOut`), OBSERVABILITY.md (counters), SECURITY.md (decision points, the Authorizer bound), GOOSE.md (supervision), KNOWN_LIMITATIONS.md (a publisher's `T` across a restart), TESTING.md (C1, C11; C12 no longer cites a test removed in v1.33.0), docs/upgrading.md: v1.37.0. docs/api regenerated.
 
 ### Testing
 
@@ -49,6 +49,29 @@ The `Authorizer` is bounded by the library at every decision point, and `Server.
 - `TestPublisherClose_CountsAbandonedCalls`, `TestPublisherClose_ObservationsBounded`, `TestSubscriberClose_CountsAbandonedNow` (`goose`, `sv`); `TestPublisherClose_SendsQueuedFrames`, `TestPublisherCloseContext_FromSend`, `TestPublisherCloseContext_Context` (`goose`); `TestPublisherCloseContext_FromOwnSend`, `TestPublisherCloseContext_FromAnotherSend` (`sv`).
 - `TestSupervision_RejectedFramesLetTheStreamTimeOut` (synctest): a publisher that restarts with an equal or an earlier `T` and retransmits: its frames are out of order while timeAllowedToLive runs, the stream times out at it, and the next frame is a restart. `TestSupervision_LowerNumbersWithinTimeAllowedToLive`, `TestSupervision_SameStNumAfterTimeout`. The `TestStateOrder_*` tests of v1.34.1 pass unchanged.
 - internal: `TestSamplerWait_*`, `TestLane_CloseCountsTheCallInProgress`, `TestLane_CloseFromAnotherLaneCountsTheCall`, `TestLane_AbandonedCallGoexit`, `TestGoroutineGroup_CountsOnce`, `TestBackgroundTasks_StopCountsOnce`.
+
+---
+
+## v1.36.0
+
+**Date:** 2026-12-09
+**Previous release:** v1.35.0
+
+Bumps go-mms to v1.26.0, which bounds the server's wait for a transport's `Close`. A minor release under otfabric/engineering ADR-0021: `Server.Shutdown` passes its context to go-mms `Server.Shutdown`, so when it returns, and what `Server.MMS().Abandoned()` counts, change for go-iec61850 servers too. No exported identifier of go-iec61850 is added or changed.
+
+### Breaking
+
+- **The MMS part of `Server.Shutdown` returns by its bound** (go-mms v1.26.0). Before: go-mms gave each association's ABRT a second of its own, also after the bound (the earlier of the context and `MMS.DrainTimeout`), and then waited for the transport's `Close` without a bound, so a transport whose `Close` did not return held `Shutdown` until its own 5 s budget ended. Now: the ABRT and the wait for the `Close` take at most 1 s and end with the bound; an association still handling a request when the bound ends is closed without an ABRT, and a `Close` that has not returned is abandoned and counted in `Server.MMS().Abandoned()` (and `AbandonedRunning()` until it returns). Who notices: servers whose `Shutdown` ends at its bound with a request still running (that client sees the connection close instead of an ABRT), and servers that `Serve` a transport of their own whose `Close` blocks. Migration: none; watch `Server.MMS().Abandoned()` and `AbandonedRunning()`.
+- **A failed or cut write, and `mms.ServerConn.Abort`, wait for a transport's `Close` at most 1 s after it started** (go-mms v1.26.0); one that has not returned then is counted in `Server.MMS().Abandoned()`. Before: they waited for it without a bound. Who notices: servers on a transport of their own whose `Close` blocks. Migration: make `Close` return.
+- **A transport `Send` that returns when its context ends is no longer counted as abandoned** (go-mms v1.26.0): its context ends 20 ms (or half the time left) before the write's bound. Who notices: monitoring of `Server.MMS().Abandoned()`, which write timeouts on `iso.Listener` connections no longer raise. Migration: none.
+
+### Changed
+
+- **Dependency: go-mms v1.26.0** (from v1.25.0). See go-mms RELEASE.md v1.26.0 and its docs/upgrading.md (To v1.26.0).
+
+### Documentation
+
+- docs/upgrading.md: v1.36.0.
 
 ---
 

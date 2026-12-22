@@ -501,7 +501,7 @@ type SubscriberCounters struct {
 	// ClockAbandoned counts the calls of SubscriberConfig.Now that a
 	// Close stopped waiting for at its bound; it only grows.
 	// ClockAbandonedRunning is how many of them have not returned yet.
-	// Since v1.36.0.
+	// Since v1.37.0.
 	ClockAbandoned        uint64
 	ClockAbandonedRunning int
 }
@@ -664,7 +664,7 @@ func (s *Subscriber) Subscribe(cfg SubscriptionConfig) (*Subscription, error) {
 // the OnASDU calls in progress as [Subscription.Close] does, and stops
 // the OnDecodeError calls and waits for those queued (see
 // [SubscriberConfig.DecodeErrorQueue]), and waits for a call of
-// SubscriberConfig.Now in progress (since v1.36.0; one that has not
+// SubscriberConfig.Now in progress (since v1.37.0; one that has not
 // returned is counted in [SubscriberCounters].ClockAbandoned), at most
 // [DefaultCloseTimeout] in all, and then returns
 // [context.DeadlineExceeded]. Close is safe to call

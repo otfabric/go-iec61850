@@ -29,7 +29,7 @@ func (t gatedSVTransport) Send(b []byte) error {
 // C11 (N1): an SV transport that does not return holds Close only within
 // its bound: close stops waiting for the SV publishers when its context
 // ends, counts and logs it once and returns the context's error (before
-// v1.32.0 Close waited for the publisher without a bound; before v1.36.0
+// v1.32.0 Close waited for the publisher without a bound; before v1.37.0
 // it was logged only).
 func TestServerClose_BlockedSVTransportBounded(t *testing.T) {
 	g := newHookGate()

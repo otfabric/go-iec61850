@@ -256,14 +256,14 @@ type PublisherState struct {
 	// SendAbandoned counts the calls of the Transport's Send that a
 	// [Publisher.CloseContext] (or Close) stopped waiting for at its bound;
 	// it only grows. SendAbandonedRunning is how many of them have not
-	// returned yet. Since v1.36.0.
+	// returned yet. Since v1.37.0.
 	SendAbandoned        uint64
 	SendAbandonedRunning int
 
 	// ClockAbandoned counts the calls of PublisherConfig.Clock (or Now)
 	// that a [Publisher.CloseContext] (or Close) stopped waiting for at
 	// its bound; it only grows. ClockAbandonedRunning is how many of them
-	// have not returned yet. Since v1.36.0.
+	// have not returned yet. Since v1.37.0.
 	ClockAbandoned        uint64
 	ClockAbandonedRunning int
 }
@@ -757,7 +757,7 @@ func (p *Publisher) Close() error {
 // goroutines; each call waits as above, and a call of application code
 // is counted as abandoned once.
 //
-// Since v1.36.0. Before, Close did not wait: the frames and observations
+// Since v1.37.0. Before, Close did not wait: the frames and observations
 // queued were delivered after it returned, and a Send or Clock call that
 // did not return was counted nowhere.
 func (p *Publisher) CloseContext(ctx context.Context) error {
