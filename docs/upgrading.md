@@ -3,6 +3,19 @@
 Behaviour changes between minor releases of go-iec61850 v1, and how to
 migrate. The release notes are in [RELEASE.md](../RELEASE.md).
 
+## v1.38.0: one source holds a share of MaxConnections
+
+**What changed.** `Server.ListenAndServe` serves at most twice
+`MMS.MaxAssociationsPerSource` and 8 more connections of one source (an
+IPv4 address, an IPv6 /64, or all connections without a remote address
+together): 24 by default, and always fewer than `MaxConnections` when that
+is above 1. A further one is closed before `OnConnect` and counted in
+`ServerStats.ConnectionsRefused`. Before, only the total was bounded.
+
+**What to do.** Nothing with the default options. A server with a small
+`MaxConnections` whose clients share one address raises `MaxConnections`,
+or `MMS.MaxAssociationsPerSource` with it.
+
 ## v1.37.0: Authorize bounded at every decision; Close counts what it stops waiting for; publishers drain on Close
 
 **What changed.**

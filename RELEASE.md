@@ -1,5 +1,29 @@
 # go-iec61850 Releases
 
+## v1.38.0
+
+**Date:** 2026-12-22
+**Previous release:** v1.37.0
+
+Built on go-mms v1.28.1 (was v1.27.0). One source no longer takes every place of `ServerOptions.MaxConnections`, also when that is small. No exported identifier is added, removed or changed. Minor: see Breaking and [docs/upgrading.md](docs/upgrading.md#v1380-one-source-holds-a-share-of-maxconnections).
+
+### Breaking
+
+- **One source holds a share of `MaxConnections`.** Before: `ListenAndServe` counted connections only in total. go-mms bounds those of one source that wait for their association request, but at 8 or more, so with a `MaxConnections` of 16 or less one peer that connected and sent nothing could take every place, and every other client was closed at accept. Now: one source (an IPv4 address, an IPv6 /64, or all connections without a remote address together) holds at most twice its share of the associations and 8 more, 24 by default, and always fewer than `MaxConnections` when that is above 1. A connection beyond it is closed before `OnConnect` and counted in `ServerStats.ConnectionsRefused`. Who notices: servers with a small `MaxConnections` whose clients share one address; with the share reached, a further connection is closed instead of being refused with an AARE. Connections being checked or refused are open beside the served ones for a moment, together at most 16 more than `MaxConnections`; `ServerStats.Connections` does not count them. Migration: raise `MaxConnections`, or `MMS.MaxAssociationsPerSource` with it.
+- **The bounds of go-mms v1.28.0 reach go-iec61850.** A `Transport` call that the server stopped waiting for keeps its association's place of `MMS.MaxAssociations` and of its source's `MMS.MaxAssociationsPerSource` until it returns. Who notices: servers on a custom `Transport` that blocks. Migration: make its calls return.
+
+### Fixed
+
+- One source could keep every other client out of a server with a small `MaxConnections`. `TestListenAndServe_SilentSourceLeavesPlaces`, `TestListenAndServe_ReconnectingSourceTakesNoPlace`, `TestListenAndServe_SourcePlacesGivenBack`.
+- `Dial` could return an error that did not match `context.Canceled` or `context.DeadlineExceeded` when its context ended while it waited for the association response (go-mms v1.28.1; since v1.37.0). `TestLifecycle_DialCancelDuringHandshake`.
+- A custom `Transport` whose `RemoteAddr` panicked ended the process. The panic is now recovered and counted in `CallbacksRecovered`, and the connection has no remote address. `TestListenAndServe_RemoteAddrIsolated`.
+
+### Docs
+
+- SECURITY.md, OBSERVABILITY.md, docs/upgrading.md.
+
+---
+
 ## v1.37.0
 
 **Date:** 2026-12-22
