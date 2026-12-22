@@ -167,14 +167,17 @@ type closingPublishers []closingPublisher
 func (c *closingPublishers) admit(a *abandonCounts) bool {
 	kept, ok := (*c)[:0], true
 	for _, p := range *c {
-		held := p.held()
+		closed := false
 		select {
 		case <-p.closed:
-			if !held {
-				a.forget(p.key)
-				continue
-			}
+			closed = true
 		default:
+		}
+		// After closed: closing it may abandon a call.
+		held := p.held()
+		if closed && !held {
+			a.forget(p.key)
+			continue
 		}
 		ok = ok && !held
 		kept = append(kept, p)

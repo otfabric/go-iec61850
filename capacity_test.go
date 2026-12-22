@@ -18,7 +18,7 @@ import (
 // reconnects and re-enabled control blocks (CONC-R02, C5 and C6), and of
 // the capacity of the SecurityEvents (OBS-R03).
 
-const capacityMax, capacityRounds = 3, 30
+const capacityMax, capacityRounds = 3, 40
 
 // addressedTransport gives a transport the peer address a.
 type addressedTransport struct {
@@ -137,8 +137,8 @@ func TestSourceOf(t *testing.T) {
 	}
 }
 
-// An observer that does not return holds the lanes of at most
-// MaxConnections ended associations, however often a peer reconnects; the
+// An observer that does not return holds the lanes of at most heldLanes
+// ended associations when they come one by one, however often a peer reconnects; the
 // SecurityEvents beyond them are dropped, counted apart, and Shutdown
 // returns at its bound.
 func TestObserverLanes_AcrossReconnectsBounded(t *testing.T) {
@@ -166,8 +166,8 @@ func TestObserverLanes_AcrossReconnectsBounded(t *testing.T) {
 		lanes := len(srv.observers.lanes)
 		srv.observers.mu.Unlock()
 		// The lanes held, one that dropped everything and the server's own.
-		if n := held.Load(); n == 0 || n > capacityMax || lanes > capacityMax+2 {
-			t.Errorf("%d observer calls held in %d lanes with MaxConnections %d", n, lanes, capacityMax)
+		if n, bound := held.Load(), heldLanes(capacityMax); n == 0 || int(n) > bound || lanes > bound+2 {
+			t.Errorf("%d observer calls held in %d lanes, want at most %d", n, lanes, bound)
 		}
 		st := srv.Stats()
 		if st.SecurityEventsDropped == 0 || st.SecurityEventsDropped > st.ObservationsDropped {
@@ -371,5 +371,295 @@ func TestControlBlock_FastToggleBounded(t *testing.T) {
 		if n, limit := tr.n.Load(), int64(len(e.ControlBlocks())+maxClosingPublishers); n > limit {
 			t.Errorf("%d Sends held, want at most %d", n, limit)
 		}
+	})
+}
+
+// A check of a time activated operate that does not return is held once:
+// after a Cancel the control takes no further operate until it returned,
+// and it is counted as abandoned.
+func TestControl_CancelledCheckHeldOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var held atomic.Int64
+		srv := specControlServer(t, specCF{}, func(s *Server) {
+			mustRegister(t, s, "GGIO1.SPCTm", CtlModelDirectNormal, ControlHandler{CheckInterlock: func(context.Context, ControlRequest) error {
+				held.Add(1)
+				defer held.Add(-1)
+				<-release
+				return nil
+			}})
+		})
+		c := controlClient(t, srv)
+		ok := 0
+		for i := range 30 {
+			p := OperateParams{CtlVal: BoolCtlVal(true), CtlNum: uint8(i), OperTm: time.Now().Add(time.Second), Check: CheckInterlockCheck}
+			if err := c.Operate(context.Background(), mustParseRef(t, ctlTm), p); err != nil {
+				break
+			}
+			time.Sleep(2 * time.Second)
+			if err := c.Cancel(context.Background(), mustParseRef(t, ctlTm), CancelParams{CtlVal: BoolCtlVal(true), CtlNum: uint8(i), OperTm: p.OperTm}); err != nil {
+				break
+			}
+			ok++
+		}
+		time.Sleep(2 * cancelledTestGrace)
+		if n, st := held.Load(), srv.Stats(); ok != 1 || n != 1 || st.ControlTasksAbandoned != 1 || st.ControlTasksAbandonedRunning != 1 {
+			t.Errorf("%d operates taken, %d checks held, ControlTasksAbandoned %d, running %d; want 1 each", ok, n, st.ControlTasksAbandoned, st.ControlTasksAbandonedRunning)
+		}
+		close(release)
+		synctest.Wait()
+		if n := srv.Stats().ControlTasksAbandonedRunning; n != 0 {
+			t.Errorf("ControlTasksAbandonedRunning %d after the check returned", n)
+		}
+		p := OperateParams{CtlVal: BoolCtlVal(true), CtlNum: 99, OperTm: time.Now().Add(time.Second), Check: CheckInterlockCheck}
+		if err := c.Operate(context.Background(), mustParseRef(t, ctlTm), p); err != nil {
+			t.Errorf("operate after the check returned = %v", err)
+		}
+		time.Sleep(2 * time.Second)
+	})
+}
+
+// A Cancel ends the context of the checks of a time activated operate.
+func TestControl_CancelEndsTheCheckContext(t *testing.T) {
+	for _, how := range []string{"Cancel", "Abort"} {
+		t.Run(how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var held atomic.Int64
+				model, err := NewServerModelFromSCL(specControlSCL(t, specCF{}), "InteropIED", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv, err := NewServer(model, ServerOptions{MaxConnections: 2})
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustRegister(t, srv, "GGIO1.SPCTm", CtlModelDirectNormal, ControlHandler{CheckInterlock: func(ctx context.Context, _ ControlRequest) error {
+					held.Add(1)
+					defer held.Add(-1)
+					<-ctx.Done()
+					return ctx.Err()
+				}})
+				ln := newClosingListener()
+				go func() { _ = srv.ListenAndServe(context.Background(), ln) }()
+				var c *Client
+				var mc *mms.Client
+				ok := 0
+				for i := range 30 {
+					if c == nil {
+						if c, mc, err = associate(t, ln); err != nil {
+							t.Fatal(err)
+						}
+					}
+					p := OperateParams{CtlVal: BoolCtlVal(true), CtlNum: uint8(i), OperTm: time.Now().Add(time.Second), Check: CheckInterlockCheck}
+					if err := c.Operate(context.Background(), mustParseRef(t, ctlTm), p); err != nil {
+						break
+					}
+					time.Sleep(2 * time.Second)
+					if how == "Cancel" {
+						if err := c.Cancel(context.Background(), mustParseRef(t, ctlTm), CancelParams{CtlVal: BoolCtlVal(true), CtlNum: uint8(i), OperTm: p.OperTm}); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						_ = mc.Abort(context.Background())
+						c = nil
+						synctest.Wait()
+					}
+					ok++
+				}
+				if held.Load() > 1 {
+					t.Error("more than one call of one control held")
+				}
+				srv.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				_ = srv.Shutdown(ctx)
+				synctest.Wait()
+			})
+		})
+	}
+}
+
+// An association that begins while the observer still works on the one
+// before loses no observation.
+func TestObserver_ReconnectWhileItWorksLosesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var events, conns, disc atomic.Int64
+		_, ln, _ := observedServer(t, ServerOptions{MaxConnections: 1,
+			Authorize:      func(context.Context, AuthorizationRequest) error { return nil },
+			OnConnect:      func(ConnectionEvent) { conns.Add(1) },
+			OnDisconnect:   func(ConnectionEvent) { time.Sleep(100 * time.Millisecond); disc.Add(1) },
+			SecurityEvents: func(SecurityEvent) { events.Add(1) }})
+		_, a, err := associate(t, ln)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = readStatus(a)
+		_ = a.Abort(context.Background())
+		synctest.Wait()
+		_, b, err := associate(t, ln)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(24 * time.Hour)
+		e0 := events.Load()
+		for range 10 {
+			if err := readStatus(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = b.Abort(context.Background())
+		time.Sleep(time.Second)
+		if conns.Load() != 2 || disc.Load() != 2 || events.Load()-e0 != 10 {
+			t.Error("observations of the second association lost with a healthy observer")
+		}
+	})
+}
+
+// The calls that run count against the share of a source: associations
+// that ask at the same time do not hold more than it.
+func TestAuthorizer_ConcurrentAssociationsShareBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var held atomic.Int64
+		srv, ln, _ := observedServer(t, ServerOptions{MaxConnections: 10, MMS: mms.ServerOptions{MaxAssociationsPerSource: 4},
+			Authorize: func(_ context.Context, r AuthorizationRequest) error {
+				if r.Service != ACSIGetDataValues {
+					return nil
+				}
+				held.Add(1)
+				defer held.Add(-1)
+				<-release
+				return nil
+			}})
+		defer func() { close(release); synctest.Wait() }()
+		dial := func() *mms.Client {
+			ct, st := loopbackPair(t)
+			ln.conns <- addressedTransport{st, &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 40000}}
+			mc, err := mms.NewClient(t.Context(), ct, mms.DialOptions{})
+			if err != nil {
+				return nil
+			}
+			return mc
+		}
+		for _, n := range []int{3, 4, 4} {
+			var cs []*mms.Client
+			for range n {
+				if mc := dial(); mc != nil {
+					cs = append(cs, mc)
+					go func() { _ = decisionPoints[1].do(nil, mc) }()
+				}
+			}
+			synctest.Wait()
+			time.Sleep(6 * time.Second)
+			for _, mc := range cs {
+				_ = mc.Abort(context.Background())
+			}
+			synctest.Wait()
+		}
+		if n := srv.Stats().AuthorizerAbandonedRunning; n > 4 {
+			t.Errorf("one source holds %d > share 4", n)
+		}
+	})
+}
+
+// A call that the closing of a publisher abandons while admit looks at it
+// stays counted, and the control block is not enabled again until it
+// returned.
+func TestClosingPublishers_AbandonedWhileClosing(t *testing.T) {
+	var running atomic.Int64
+	abandoned := false
+	closed := make(chan struct{})
+	var a abandonCounts
+	counts := func() (uint64, int) { return 1, int(running.Load()) }
+	c := closingPublishers{{key: "p", closed: closed, held: func() bool {
+		h := running.Load() > 0
+		if !abandoned {
+			abandoned = true
+			running.Store(1)
+			a.record("p", counts)
+			close(closed)
+		}
+		return h
+	}}}
+	_ = c.admit(&a) // looked before the call was abandoned
+	if _, r := a.counts(); r != 1 {
+		t.Errorf("%d abandoned calls counted as running, want 1", r)
+	}
+	if c.admit(&a) {
+		t.Error("admitted while an abandoned call runs")
+	}
+	running.Store(0)
+	if !c.admit(&a) || len(c) != 0 {
+		t.Errorf("not admitted, %d publishers kept, after the call returned", len(c))
+	}
+}
+
+// An engine that no application code holds is not counted as abandoned
+// when a control task used up the bound of Close.
+func TestServerClose_HealthyEnginesNotCounted(t *testing.T) {
+	for i := range 5 {
+		_ = i
+		synctest.Test(t, func(t *testing.T) {
+			h := newHookServer(t, "goose/testdata/interop-goose.cid", "InteropIED")
+			h.srv.EnableReports()
+			tr := goose.NewHub().NewPort(goose.MAC{})
+			if _, err := h.srv.EnableGOOSE(GOOSEOptions{Transport: tr}); err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			h.srv.bg.start(func(context.Context) { <-release })
+			synctest.Wait()
+			h.srv.Close()
+			st := h.srv.Stats()
+			if st.ReportBufferCallsAbandoned != 0 || st.PublisherCallsAbandoned != 0 {
+				t.Error("healthy engines counted as abandoned, no ReportBuffer or Transport held")
+			}
+			close(release)
+			synctest.Wait()
+		})
+	}
+}
+
+// A lane that found no place takes observations again once the observer
+// returned, and says how many were lost.
+func TestObserverLane_TakesAgainAfterTheObserverReturned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var delivered, announced atomic.Uint64
+		srv, ln, _ := observedServer(t, ServerOptions{MaxConnections: 1,
+			Authorize: func(context.Context, AuthorizationRequest) error { return nil },
+			SecurityEvents: func(e SecurityEvent) {
+				<-release
+				delivered.Add(1)
+				announced.Add(e.LostBefore)
+			}})
+		for range heldLanes(1) {
+			_, mc, err := associate(t, ln)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = readStatus(mc)
+			_ = mc.Abort(context.Background())
+			synctest.Wait()
+		}
+		_, mc, err := associate(t, ln)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := readStatus(mc); err != nil {
+			t.Fatal(err)
+		}
+		lost := srv.Stats().SecurityEventsDropped
+		close(release)
+		synctest.Wait()
+		before := delivered.Load()
+		if err := readStatus(mc); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if lost != 1 || delivered.Load() != before+1 || announced.Load() != lost {
+			t.Errorf("%d lost, then %d delivered announcing %d; want 1 each", lost, delivered.Load()-before, announced.Load())
+		}
+		_ = mc.Abort(context.Background())
 	})
 }

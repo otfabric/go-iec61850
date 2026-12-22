@@ -46,11 +46,14 @@ migrate. The release notes are in [RELEASE.md](../RELEASE.md).
   (`EventTimeout`); after that, a lower stNum, or a lower sqNum of the
   same stNum, is a restart whatever its `T`.
 - What a callback that does not return can hold is bounded across
-  associations: abandoned `Authorizer` calls (`MaxConnections`, and
+  associations: `Authorizer` calls (`MaxConnections`, and
   `MMS.MaxAssociationsPerSource` of one source; beyond it operations are
   refused without a call), and the observer lanes of ended associations
-  (`MaxConnections`; beyond it the observations of new associations are
-  dropped, counted). GoEna or SvEna set to true is answered
+  (`MaxConnections` and 16 to 128 more; beyond it the observations of
+  further associations are dropped, counted, until one ends). A control
+  whose cancelled time activated operate still runs a check refuses a
+  further Operate until the check returned. `Close` and `Shutdown` can
+  take 100 ms longer than their bound. GoEna or SvEna set to true is answered
   temporarily-unavailable while a call of an earlier publisher does not
   return, or 4 earlier publishers are closing.
 - Security-relevant observations have a queue and a goroutine that

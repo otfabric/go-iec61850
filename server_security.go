@@ -417,11 +417,13 @@ type serverSecurity struct {
 	timeout time.Duration
 	// pending are the abandoned calls still running, by association:
 	// that association's operations are refused without a call while one
-	// runs. They outlive their association, so they are also bounded
-	// together, by maxPending, and per source of the association, by
-	// maxPendingSource: at either bound an operation is refused without a
-	// call. pendingAll counts them, those without an association
-	// included.
+	// runs. They outlive their association, so every call takes a place
+	// before it starts and gives it back when it returned: pendingAll
+	// counts them, at most maxPending, and pendingBySource those of a
+	// source, at most maxPendingSource. At either bound an operation is
+	// refused without a call. An association has one call at a time, so
+	// that associations within the server's own bounds find a place as long
+	// as no abandoned call holds it.
 	pendingMu        sync.Mutex
 	pending          map[*mms.ServerConn]*decisionCall
 	pendingAll       int
@@ -514,7 +516,7 @@ func (sec *serverSecurity) decide(ctx context.Context, req AuthorizationRequest)
 // ends the calling goroutine, as when it ran there.
 func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) error {
 	src, _ := ctx.Value(peerSourceKey{}).(netip.Prefix)
-	if sec.pendingFor(req.Conn, src) {
+	if !sec.reserve(req.Conn, src) {
 		sec.notCalled.Add(1)
 		return &decisionTimeoutError{bound: sec.timeout, notCalled: true}
 	}
@@ -528,6 +530,7 @@ func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) e
 			c.returned, c.exited = true, !returned
 			abandoned := c.abandoned
 			c.mu.Unlock()
+			sec.release(req.Conn, src, c)
 			if abandoned {
 				// Its decision is discarded.
 				if !returned {
@@ -535,7 +538,6 @@ func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) e
 				}
 				sec.late.Add(1)
 				sec.abandonedRunning.Add(-1)
-				sec.clearPending(req.Conn, src, c)
 			}
 			close(c.done)
 		}()
@@ -545,7 +547,7 @@ func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) e
 	select {
 	case <-c.done:
 	case <-dctx.Done():
-		if err := sec.abandon(dctx, req, src, c); err != nil {
+		if err := sec.abandon(dctx, req, c); err != nil {
 			return err
 		}
 		// It returned as the bound came: abandon saw c.returned under
@@ -560,7 +562,7 @@ func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) e
 
 // abandon records c as abandoned and returns the reason of the refusal,
 // or returns nil when c has returned meanwhile.
-func (sec *serverSecurity) abandon(dctx context.Context, req AuthorizationRequest, src netip.Prefix, c *decisionCall) error {
+func (sec *serverSecurity) abandon(dctx context.Context, req AuthorizationRequest, c *decisionCall) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.returned {
@@ -569,7 +571,7 @@ func (sec *serverSecurity) abandon(dctx context.Context, req AuthorizationReques
 	c.abandoned = true
 	sec.abandoned.Add(1)
 	sec.abandonedRunning.Add(1)
-	sec.setPending(req.Conn, src, c)
+	sec.setPending(req.Conn, c)
 	var reason error
 	// A deadline is this bound or go-mms's (MMS.AuthorizeTimeout), whichever
 	// came first; otherwise ctx ended with its association or the server.
@@ -593,20 +595,16 @@ func (sec *serverSecurity) guarded(ctx context.Context, req AuthorizationRequest
 	return sec.authorize(ctx, req)
 }
 
-// pendingFor reports whether the Authorizer must not be called for the
-// association sc from src: an abandoned call for sc still runs, or as
-// many abandoned calls as src or the server may hold do.
-func (sec *serverSecurity) pendingFor(sc *mms.ServerConn, src netip.Prefix) bool {
+// reserve takes the place of a call for the association sc from src. It
+// reports false, taking none, when an abandoned call for sc still runs or
+// as many calls as src or the server may hold do.
+func (sec *serverSecurity) reserve(sc *mms.ServerConn, src netip.Prefix) bool {
 	sec.pendingMu.Lock()
 	defer sec.pendingMu.Unlock()
-	return sec.pendingAll >= sec.maxPending ||
-		(sc != nil && sec.pending[sc] != nil) ||
-		(src.IsValid() && sec.pendingBySource[src] >= sec.maxPendingSource)
-}
-
-func (sec *serverSecurity) setPending(sc *mms.ServerConn, src netip.Prefix, c *decisionCall) {
-	sec.pendingMu.Lock()
-	defer sec.pendingMu.Unlock()
+	if sec.pendingAll >= sec.maxPending || (sc != nil && sec.pending[sc] != nil) ||
+		(src.IsValid() && sec.pendingBySource[src] >= sec.maxPendingSource) {
+		return false
+	}
 	sec.pendingAll++
 	if src.IsValid() {
 		if sec.pendingBySource == nil {
@@ -614,16 +612,24 @@ func (sec *serverSecurity) setPending(sc *mms.ServerConn, src netip.Prefix, c *d
 		}
 		sec.pendingBySource[src]++
 	}
+	return true
+}
+
+// setPending records that c, a call for sc, was abandoned.
+func (sec *serverSecurity) setPending(sc *mms.ServerConn, c *decisionCall) {
 	if sc == nil {
 		return
 	}
+	sec.pendingMu.Lock()
+	defer sec.pendingMu.Unlock()
 	if sec.pending == nil {
 		sec.pending = make(map[*mms.ServerConn]*decisionCall)
 	}
 	sec.pending[sc] = c
 }
 
-func (sec *serverSecurity) clearPending(sc *mms.ServerConn, src netip.Prefix, c *decisionCall) {
+// release gives back the place of c, which has returned.
+func (sec *serverSecurity) release(sc *mms.ServerConn, src netip.Prefix, c *decisionCall) {
 	sec.pendingMu.Lock()
 	defer sec.pendingMu.Unlock()
 	sec.pendingAll--

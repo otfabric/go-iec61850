@@ -66,6 +66,9 @@ type observerLane struct {
 	// folded is the part of q's counts already added to the server's
 	// totals when the lane left the set.
 	folded obs.Stats
+	// out is set while the lane has no place among those that hold a call
+	// (heldLanes): what is put is dropped, counted, until a put finds one.
+	out bool
 	// fallback marks the server's own lane (serverSecurity.fallback).
 	fallback bool
 }
@@ -87,11 +90,18 @@ func (s *Server) observed() bool {
 	return s.onConnect != nil || s.onDisconnect != nil || (s.sec != nil && s.sec.events != nil)
 }
 
-// newObserverLane returns a new lane in the server's set. While the lanes
-// of MaxConnections ended associations still hold a call or observations,
-// it returns a lane that drops what is queued, counted: an observer that
+// heldLanes is how many lanes of ended associations may still hold a call
+// or observations while a lane takes more: maxConns and 16 to 128 more (as
+// many as maxConns within those), so that peers that reconnect while an
+// observer that does return is at work lose nothing.
+func heldLanes(maxConns int) int { return maxConns + min(128, max(16, maxConns)) }
+
+// newObserverLane returns a new lane in the server's set. While heldLanes
+// lanes of ended associations still hold a call or observations, the lane
+// drops what is put, counted, until one of them has ended: an observer that
 // does not return would otherwise keep a goroutine and a queue for every
-// association a peer opens and ends.
+// association a peer opens and ends. The associations open meanwhile may
+// add a lane each when they end.
 func (s *Server) newObserverLane() *observerLane {
 	l := &observerLane{s: s}
 	l.q = obs.New(observerQueue+2, l.deliver, nil, nil)
@@ -103,7 +113,8 @@ func (s *Server) newObserverLane() *observerLane {
 	o := &s.observers
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if held := o.sweepLocked(); o.closed || held >= s.maxConns {
+	l.out = o.sweepLocked() >= heldLanes(s.maxConns)
+	if o.closed {
 		l.q.Shut()
 	}
 	if o.lanes == nil {
@@ -182,17 +193,22 @@ func (o *observers) snapshot(final bool) []*observerLane {
 
 // put queues v. A SecurityEvent is dropped, counted, when observerQueue
 // of them wait; OnConnect and OnDisconnect are dropped only by a closed
-// lane.
+// lane and by one without a place (out).
 func (l *observerLane) put(v observation) {
 	l.mu.Lock()
-	if l.ended {
+	if l.ended || l.out {
 		// The lane may have left the set: put it back first, so that
 		// Shutdown waits for what is queued now. The set's lock comes
-		// first.
+		// first. One without a place looks for it again.
+		out := l.out
 		l.mu.Unlock()
 		o := &l.s.observers
 		o.mu.Lock()
+		if out {
+			out = o.sweepLocked() >= heldLanes(l.s.maxConns)
+		}
 		l.mu.Lock()
+		l.out = l.out && out
 		o.lanes[l] = struct{}{} // the set exists: l was created in it
 		l.putLocked(v)
 		l.mu.Unlock()
@@ -205,6 +221,13 @@ func (l *observerLane) put(v observation) {
 
 // putLocked queues v; l.mu is held.
 func (l *observerLane) putLocked(v observation) {
+	if l.out {
+		l.q.Drop()
+		if v.kind == observeSecurity {
+			l.dropSecurityLocked()
+		}
+		return
+	}
 	if v.kind != observeSecurity {
 		l.q.Put(v)
 		return

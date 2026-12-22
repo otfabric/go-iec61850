@@ -785,9 +785,9 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 	if mmsOpts.MaxAssociations == 0 {
 		mmsOpts.MaxAssociations = maxConns
 	}
-	sec.maxPending, sec.maxPendingSource = maxConns, mmsOpts.MaxAssociationsPerSource
+	sec.maxPending, sec.maxPendingSource = max(maxConns, mmsOpts.MaxAssociations), mmsOpts.MaxAssociationsPerSource
 	if sec.maxPendingSource <= 0 {
-		sec.maxPendingSource = max(1, min(defaultPendingPerSource, maxConns-1))
+		sec.maxPendingSource = max(1, min(defaultPendingPerSource, mmsOpts.MaxAssociations-1))
 	}
 
 	mmsSrv := mms.NewServer(mmsOpts)
@@ -1100,7 +1100,11 @@ func (s *Server) Close() {
 	_ = s.close(ctx)
 }
 
-// close is Close with the waits bounded by ctx; it returns ctx's error
+// closeGrace is the time the engines and observers have to end when the
+// bound of Close or Shutdown has passed before they were stopped.
+const closeGrace = 100 * time.Millisecond
+
+// close is Close with the waits bounded by ctx (and closeGrace); it returns ctx's error
 // when it stopped waiting. Each wait that stops waiting for application
 // code counts it in ServerStats and logs it once at Warn.
 func (s *Server) close(ctx context.Context) error {
@@ -1109,6 +1113,14 @@ func (s *Server) close(ctx context.Context) error {
 		s.logger.Warn("iec61850: close stopped waiting for background control tasks", "abandoned", n, "error", err)
 	}
 	s.stopControls()
+	// What ended ctx (a control task, a request that still runs) leaves
+	// the others no time: they have closeGrace of their own, so that those
+	// that no application code holds end, uncounted.
+	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || ok && time.Until(deadline) < closeGrace {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), closeGrace)
+		defer cancel()
+	}
 	if s.reportEngine != nil {
 		// It counts and logs the goroutines it stops waiting for.
 		if rerr := s.reportEngine.stop(ctx); rerr != nil && err == nil {
@@ -1187,7 +1199,8 @@ func (s *Server) publishingEngines() []publishingEngine {
 // aborted and ctx's error is returned.
 // ListenAndServe then returns [mms.ErrServerClosed].
 //
-// Shutdown waits at most until ctx ends and at most 5 s in all (since
+// Shutdown waits at most until ctx ends and at most 5 s in all, and
+// 100 ms more for its engines and observers to end (since
 // v1.32.0), also for a ctx without a deadline such as
 // context.Background(): when the 5 s end first, it stops waiting as when
 // ctx ends, and returns [context.DeadlineExceeded].
