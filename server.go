@@ -1089,8 +1089,8 @@ func parseSGCBStoreKey(itemID string) (subfield string, ok bool) {
 // the associations that stay open too, and an operate whose check returns
 // is not carried out: OnOperate and OnExecute are not called for it
 // (since v1.37.0). Close does not wait for requests: OnOperate of an
-// immediate operate whose checks passed just before Close may begin as
-// Close returns; Shutdown waits for it within its bound. Close may be
+// operate whose checks passed just before Close may begin as Close
+// returns; Shutdown waits for it within its bound. Close may be
 // called from OnExecute and the other background callbacks: it does not
 // wait for the task it is called on.
 //

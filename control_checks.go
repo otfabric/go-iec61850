@@ -311,6 +311,10 @@ func (s *Server) synchroTest(ctx context.Context, reg *controlRegistration, req 
 		}
 		tick.Stop()
 	}
+	// Nor CheckSynchro for one that ended during the wait for Rel.
+	if err := s.testsEnded(ctx, req, abort); err != nil {
+		return err
+	}
 	if h := reg.handler.CheckSynchro; h != nil {
 		if err := callControlHandler(s.cb, h, ctx, req); err != nil {
 			return fail("synchrocheck", err)

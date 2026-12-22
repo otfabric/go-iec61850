@@ -912,3 +912,27 @@ func TestControl_LateSelectAndCancelAfterClose(t *testing.T) {
 		})
 	}
 }
+
+// An immediate operate that waits for RSYN Rel over Close does not start
+// CheckSynchro when Rel becomes TRUE later.
+func TestControl_SynchroWaitOverCloseStartsNoCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var called atomic.Int64
+		count := func(context.Context, ControlRequest) error { called.Add(1); return nil }
+		srv := checksServer(t, checksCF{}, CtlModelDirectNormal, ControlHandler{Synchrocheck: "RSYN1", SynchroTimeout: time.Minute,
+			CheckSynchro: count, OnOperate: count})
+		c := controlClient(t, srv)
+		res := make(chan error, 1)
+		go func() {
+			res <- c.Operate(context.Background(), mustParseRef(t, ctlPos), posParams(1, true, CheckSynchroCheck))
+		}()
+		time.Sleep(time.Second)
+		srv.Close()
+		time.Sleep(time.Second)
+		setStVal(srv, "RSYN1.Rel", mms.NewBoolean(true))
+		if err := <-res; err == nil || called.Load() != 0 {
+			t.Errorf("operate = %v, %d callbacks called after Close; want a refusal and none", err, called.Load())
+		}
+		_ = c.mmsClient.Abort(context.Background())
+	})
+}
