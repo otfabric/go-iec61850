@@ -1290,7 +1290,7 @@ func (s *Server) finishOperation(ctx context.Context, reg *controlRegistration, 
 		return
 	}
 	reg.abort = nil
-	if ok && reg.ctlModel.IsSBO() && s.operateMany(reg) && !s.connLost(reg.sel.conn) {
+	if ok && reg.ctlModel.IsSBO() && s.operateMany(reg) && !s.connLost(reg.sel.conn) && !s.controlsEnded.Load() {
 		s.readyLocked(reg, time.Now())
 	} else {
 		s.unselectLocked(reg)
@@ -1489,7 +1489,12 @@ func (s *Server) sendTermination(reqCtx, life context.Context, reg *controlRegis
 	sendCtx, cancel := context.WithTimeout(reqCtx, unsolicitedSendTimeout)
 	defer cancel()
 	defer context.AfterFunc(life, cancel)()
-	werr := sc.SendInformationReport(sendCtx, req)
+	// Nothing is sent once the server was closed: life is checked here,
+	// because AfterFunc cancels sendCtx on a goroutine of its own.
+	werr := life.Err()
+	if werr == nil {
+		werr = sc.SendInformationReport(sendCtx, req)
+	}
 	if s.sec != nil && s.sec.events != nil {
 		e := SecurityEvent{Kind: SecurityCommandTermination, Service: ACSIOperate, Reference: creq.Ref, FC: FCCO, Err: err, WriteErr: werr}
 		if timeActivated {
@@ -1908,8 +1913,9 @@ func (s *Server) stopControls() {
 	s.controlMu.RLock()
 	defer s.controlMu.RUnlock()
 	for _, reg := range s.controls {
+		// The generation stays: a Select or Cancel that is still decided
+		// finds its control and leaves it unselected.
 		reg.mu.Lock()
-		reg.gen++
 		if reg.timer != nil {
 			reg.timer.Stop()
 			reg.timer = nil

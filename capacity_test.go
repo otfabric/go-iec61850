@@ -819,3 +819,96 @@ func TestServerClose_HeldReportEngineHealthySV(t *testing.T) {
 		t.Errorf("a healthy SV publisher counted as abandoned in %d of 20 closes", bad)
 	}
 }
+
+// The result of an OnExecute that returns after Close sends no
+// CommandTermination on an association that stayed open and does not select
+// an operate-many control again.
+func TestControl_LateExecuteAfterCloseIsDiscarded(t *testing.T) {
+	for range 20 { // a send that races the end of the server would win some
+		synctest.Test(t, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := specControlServer(t, specCF{operateMany: true}, func(s *Server) {
+				mustRegister(t, s, "GGIO1.SPCTm", CtlModelSBOEnhanced, ControlHandler{
+					OnExecute: func(context.Context, ControlRequest) error { <-release; return nil }})
+			})
+			c := controlClient(t, srv)
+			ref := mustParseRef(t, ctlTm)
+			if err := c.SelectWithValue(context.Background(), ref, boolParams(1)); err != nil {
+				t.Fatal(err)
+			}
+			res := make(chan error, 1)
+			go func() {
+				_, err := c.OperateWait(context.Background(), ref, boolParams(1))
+				res <- err
+			}()
+			time.Sleep(time.Second)
+			srv.Close()
+			close(release)
+			synctest.Wait()
+			for _, reg := range srv.controls {
+				reg.mu.Lock()
+				if reg.state != ctlUnselected || reg.timer != nil {
+					t.Errorf("after the late result: state %v, timer %v; want unselected without one", reg.state, reg.timer != nil)
+				}
+				reg.mu.Unlock()
+			}
+			select {
+			case err := <-res:
+				t.Fatalf("a CommandTermination arrived for a result after Close (%v)", err)
+			default:
+			}
+			_ = c.mmsClient.Abort(context.Background())
+			if err := <-res; err == nil {
+				t.Error("the operate was answered positively after its association ended")
+			}
+		})
+	}
+}
+
+// A Select or Cancel whose callback returns after Close leaves the control
+// unselected; the Select is refused because the server is closed.
+func TestControl_LateSelectAndCancelAfterClose(t *testing.T) {
+	for _, held := range []string{"OnSelect", "OnCancel"} {
+		t.Run(held, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				hold := func(name string) func(context.Context, ControlRequest) error {
+					return func(context.Context, ControlRequest) error {
+						if held == name {
+							<-release
+						}
+						return nil
+					}
+				}
+				srv := specControlServer(t, specCF{}, func(s *Server) {
+					mustRegister(t, s, "GGIO1.SPCTm", CtlModelSBOEnhanced, ControlHandler{OnSelect: hold("OnSelect"), OnCancel: hold("OnCancel")})
+				})
+				c := controlClient(t, srv)
+				ref := mustParseRef(t, ctlTm)
+				res := make(chan error, 1)
+				go func() {
+					err := c.SelectWithValue(context.Background(), ref, boolParams(1))
+					if held == "OnCancel" && err == nil {
+						err = c.Cancel(context.Background(), ref, CancelParams{CtlVal: BoolCtlVal(true), CtlNum: 1})
+					}
+					res <- err
+				}()
+				time.Sleep(time.Second)
+				srv.Close()
+				close(release)
+				synctest.Wait()
+				if err := <-res; (err != nil) != (held == "OnSelect") || err != nil && addCauseOf(err) == AddCauseObjectAlreadySelected {
+					t.Errorf("the late %s answered %v", held, err)
+				}
+				for name, reg := range srv.controls {
+					reg.mu.Lock()
+					if reg.state != ctlUnselected {
+						t.Errorf("%s: state %v after Close, want unselected", name, reg.state)
+					}
+					reg.mu.Unlock()
+				}
+				_ = c.mmsClient.Abort(context.Background())
+			})
+		})
+	}
+}

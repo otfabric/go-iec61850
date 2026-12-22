@@ -85,7 +85,9 @@ from a peer stack is listed in [INTEROP.md](INTEROP.md) and
     yet applied when the process ends are lost, entries created while
     `ServerOptions.ReportBufferStage` changes wait are lost (BufOvfl),
     and the engine keeps the ID, time and GI flag of every entry the
-    buffer holds in memory.
+    buffer holds in memory. When a call held over `Close` returns, the
+    changes staged before are still applied, with further calls of the
+    buffer.
   - BufTm treats FC=MX members like FC=ST: a second change of a member
     within BufTm sends the pending report. The alternative the standard
     allows for MX, replacing the value in the pending report, is not
