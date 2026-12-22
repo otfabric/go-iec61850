@@ -267,8 +267,83 @@ func TestReceive_BlockingObserverHoldsNoStream(t *testing.T) {
 				t.Errorf("CallbacksAbandoned %d, want 1", n)
 			}
 			close(release)
-			<-tr.observer.done
+			if tr.observer != nil {
+				<-tr.observer.done
+			}
 		})
+	}
+}
+
+// entryHandler is a slog.Handler whose Enabled, which slog calls first,
+// runs f.
+type entryHandler struct{ f func() }
+
+func (h entryHandler) Enabled(context.Context, slog.Level) bool  { h.f(); return true }
+func (h entryHandler) Handle(context.Context, slog.Record) error { return nil }
+func (h entryHandler) WithAttrs([]slog.Attr) slog.Handler        { return h }
+func (h entryHandler) WithGroup(string) slog.Handler             { return h }
+
+// OBS-R03: a Logger that does not return, with its queue full, takes no
+// refusal's place and holds none back; the losses of the two are counted
+// apart.
+func TestReceive_BlockedLoggerDoesNotHoldRefusals(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	const refused = 400
+	got := make(chan struct{}, refused)
+	tr := openWith(t, Config{Insecure: true, Logger: slog.New(entryHandler{func() { <-release }}),
+		OnReject: func(netip.AddrPort, error) { got <- struct{}{} }})
+	for range refused {
+		tr.handle([]byte{0x01, 0x40}, senderB)
+		<-got // each is reported while the Logger is held
+	}
+	st := tr.Stats()
+	if st.RejectionsDropped != 0 || st.LogRecordsDropped == 0 || st.EventsDropped != st.LogRecordsDropped {
+		t.Errorf("RejectionsDropped %d, LogRecordsDropped %d, EventsDropped %d; want 0, more than 0 and their sum", st.RejectionsDropped, st.LogRecordsDropped, st.EventsDropped)
+	}
+}
+
+// OBS-R03: a flood of refusals with an OnReject that does not return is
+// bounded by its queue, counted apart, and holds neither the receive
+// goroutine nor Close.
+func TestReceive_RefusalFloodBoundedAndCounted(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	var once sync.Once
+	tr := openWith(t, Config{Insecure: true, OnReject: func(netip.AddrPort, error) {
+		once.Do(func() { close(entered) })
+		<-release
+	}})
+	tr.handle([]byte{0x01, 0x40}, senderB)
+	<-entered
+	for range eventQueue + 10 {
+		tr.handle([]byte{0x01, 0x40}, senderB)
+	}
+	if st := tr.Stats(); st.RejectionsDropped != 10 || st.LogRecordsDropped != 0 || st.EventsDropped != 10 {
+		t.Errorf("RejectionsDropped %d, LogRecordsDropped %d, EventsDropped %d; want 10, 0, 10", st.RejectionsDropped, st.LogRecordsDropped, st.EventsDropped)
+	}
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := tr.Stats().CallbacksAbandoned; n != 1 {
+		t.Errorf("CallbacksAbandoned %d, want 1", n)
+	}
+}
+
+// C10: a slog.Handler that panics is recovered and counted; before
+// v1.37.0 the panic of the record of a recovered callback ended the
+// process.
+func TestReceive_PanickingLogger(t *testing.T) {
+	calls := make(chan struct{}, 8)
+	tr := openWith(t, Config{Insecure: true, Logger: slog.New(entryHandler{func() { calls <- struct{}{}; panic("handler") }}),
+		OnReject: func(netip.AddrPort, error) { panic("hook") }})
+	tr.handle([]byte{0x01, 0x40}, senderB)
+	<-calls // the refusal
+	<-calls // the recovered OnReject
+	for deadline := time.Now().Add(5 * time.Second); tr.Stats().CallbacksRecovered < 3; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("CallbacksRecovered %d, want 3", tr.Stats().CallbacksRecovered)
+		}
 	}
 }
 

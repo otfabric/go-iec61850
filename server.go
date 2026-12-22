@@ -118,8 +118,12 @@ type Server struct {
 	maxConns int
 
 	// Counters of Stats.
-	connsRefused   atomic.Uint64
-	connsAbandoned atomic.Uint64
+	connsRefused atomic.Uint64
+	// refusedCloses holds the places of the Closes of refused transports
+	// (closeRefused); refusedClosesRunning counts those that run.
+	refusedCloses        chan struct{}
+	refusedClosesRunning atomic.Int64
+	connsAbandoned       atomic.Uint64
 	// lnCloses are the listener Closes started by Shutdown or
 	// ListenAndServe and not returned yet, one per listener. Guarded by
 	// lnMu.
@@ -156,6 +160,9 @@ type Server struct {
 	// stopping is set when Shutdown starts: a decision returned later
 	// refuses.
 	stopping atomic.Bool
+	// controlsEnded is set when Close, or the end of Shutdown, begins to
+	// stop the engines: no control operates from then on.
+	controlsEnded atomic.Bool
 }
 
 // servedConn is one connection goroutine of [Server.ListenAndServe].
@@ -414,6 +421,17 @@ type ServerOptions struct {
 	// request. Since v1.25.0.
 	Authorize Authorizer
 
+	// AuthorizeTimeout bounds each call of Authorize: a call that has not
+	// returned by then refuses its operation (the reason matches
+	// [ErrDecisionTimedOut]), and is abandoned and counted
+	// ([ServerStats].AuthorizerAbandoned); see [Authorizer]. Zero means
+	// [DefaultAuthorizeTimeout] (5 s); a negative value, or one above
+	// [MaxAuthorizeTimeout] (1 minute), is refused by [NewServer]
+	// ([ErrInvalidArgument]). No value waits without a bound. Since
+	// v1.37.0; before, the server waited for the Authorizer until it
+	// returned or [Server.Shutdown] stopped waiting.
+	AuthorizeTimeout time.Duration
+
 	// SecurityEvents, when non-nil, receives the security-relevant facts
 	// of the IEC 61850 layer: the decisions of Authorize, the answers the
 	// server decided for control services and the CommandTerminations it
@@ -475,6 +493,13 @@ type ServerStats struct {
 	// [ServerOptions.MaxConnections] were served.
 	ConnectionsRefused uint64
 
+	// RefusedClosesRunning is the number of connections ListenAndServe
+	// refused whose transport's Close has not returned. They are closed
+	// off the accept loop; with [ServerOptions.MaxConnections] of them
+	// running no further connection is accepted until one returns. Since
+	// v1.37.0.
+	RefusedClosesRunning int
+
 	// CallbacksRecovered counts the calls of application code (hooks,
 	// providers, handlers, metrics) that did not return normally (see
 	// [ServerOptions]).
@@ -494,7 +519,7 @@ type ServerStats struct {
 
 	// ConnectionsAbandoned counts the connection goroutines of
 	// ListenAndServe that Shutdown or ListenAndServe stopped waiting for
-	// because application code on them (a handler, the Authorizer) had
+	// because application code on them (a handler) had
 	// not returned: Shutdown when its context ended, ListenAndServe 5 s
 	// after its context ended or its listener failed. Each is counted
 	// once; it returns on its own when that code does. Since v1.32.0.
@@ -513,6 +538,10 @@ type ServerStats struct {
 	// within its bound. Since v1.32.0.
 	ObservationsAbandoned uint64
 
+	// SecurityEventsDropped counts the SecurityEvents among
+	// ObservationsDropped. Since v1.37.0.
+	SecurityEventsDropped uint64
+
 	// ListenerClosesAbandoned counts the Closes of listeners of
 	// ListenAndServe that Shutdown or ListenAndServe stopped waiting for
 	// at their bound, each once: an iso.Listener's Close waits for its
@@ -522,6 +551,67 @@ type ServerStats struct {
 	// v1.33.0.
 	ListenerClosesAbandoned        uint64
 	ListenerClosesAbandonedRunning int
+
+	// ControlTasksAbandoned counts the background tasks of controls
+	// (OnExecute, a time-activated operate and its checks, the travel of
+	// a normal-security operate) that Close or Shutdown stopped waiting
+	// for at their bound, each once; ControlTasksAbandonedRunning is how
+	// many of them have not returned yet. Since v1.37.0 (before, counted
+	// internally and logged only).
+	ControlTasksAbandoned        uint64
+	ControlTasksAbandonedRunning int
+
+	// SettingGroupCallbacksAbandoned counts the [SettingGroupHandler]
+	// callbacks that ran when Close or Shutdown stopped the setting group
+	// engine, which does not wait for them (they run on the goroutine of
+	// the association that wrote), each once;
+	// SettingGroupCallbacksAbandonedRunning is how many of them have not
+	// returned yet. Since v1.37.0 (before, counted internally and logged
+	// only).
+	SettingGroupCallbacksAbandoned        uint64
+	SettingGroupCallbacksAbandonedRunning int
+
+	// ReportBufferCallsAbandoned counts the goroutines of the report
+	// engine that Close, Shutdown or [ReportEngine.Stop] stopped waiting
+	// for at their bound, held by an application [ReportBuffer], each
+	// once; ReportBufferCallsAbandonedRunning is how many of them have
+	// not returned yet. Since v1.37.0 (before, logged only).
+	ReportBufferCallsAbandoned        uint64
+	ReportBufferCallsAbandonedRunning int
+
+	// PublisherCallsAbandoned counts the calls of application code of the
+	// publishers of the GOOSE and SV engines (the Transport's Send, an SV
+	// Source) that the close of a publisher stopped waiting for at its
+	// bound: at Close, Shutdown, [GOOSEEngine.Stop], [SVEngine.Stop], or
+	// GoEna or SvEna set to false; each once.
+	// PublisherCallsAbandonedRunning is how many of them have not
+	// returned yet. Since v1.37.0 (before, logged only).
+	PublisherCallsAbandoned        uint64
+	PublisherCallsAbandonedRunning int
+
+	// ClockCallsAbandoned counts the calls of [ServerOptions].Clock that
+	// Close or Shutdown stopped waiting for at their bound, each once;
+	// ClockCallsAbandonedRunning is how many of them have not returned
+	// yet. Since v1.37.0.
+	ClockCallsAbandoned        uint64
+	ClockCallsAbandonedRunning int
+
+	// AuthorizerAbandoned counts the calls of [ServerOptions].Authorize
+	// the server stopped waiting for: at [ServerOptions].AuthorizeTimeout,
+	// or when the request's association or the server ended first. Each
+	// refused its operation. AuthorizerAbandonedRunning is how many of
+	// them have not returned yet. AuthorizerLate counts the abandoned
+	// calls that
+	// have returned since (their decision was discarded);
+	// AuthorizerNotCalled the operations refused without calling the
+	// Authorizer because an abandoned call for their association still
+	// ran, or as many abandoned calls as their source
+	// (MMS.MaxAssociationsPerSource) or the server
+	// ([ServerOptions.MaxConnections]) may hold. Since v1.37.0.
+	AuthorizerAbandoned        uint64
+	AuthorizerAbandonedRunning int
+	AuthorizerLate             uint64
+	AuthorizerNotCalled        uint64
 }
 
 // Stats returns the counters of the server. It is safe to call from any
@@ -531,7 +621,7 @@ func (s *Server) Stats() ServerStats {
 	n := len(s.conns)
 	s.lnMu.Unlock()
 	ost, flushAbandoned := s.observers.stats()
-	return ServerStats{
+	st := ServerStats{
 		Connections:                n,
 		ConnectionsRefused:         s.connsRefused.Load(),
 		ConnectionsAbandoned:       s.connsAbandoned.Load(),
@@ -540,10 +630,39 @@ func (s *Server) Stats() ServerStats {
 		LogRecordsDropped:          s.logStats().Dropped,
 		ObservationsDropped:        ost.Dropped,
 		ObservationsAbandoned:      ost.Abandoned + flushAbandoned,
+		SecurityEventsDropped:      s.observers.securityDropped.Load(),
+		RefusedClosesRunning:       int(s.refusedClosesRunning.Load()),
 
 		ListenerClosesAbandoned:        s.lnClosesAbandoned.Load(),
 		ListenerClosesAbandonedRunning: int(s.lnClosesRunning.Load()),
+
+		ControlTasksAbandoned:        s.bg.abandoned.Load(),
+		ControlTasksAbandonedRunning: int(s.bg.abandonedRunning.Load()),
+
+		AuthorizerAbandoned:        s.sec.abandoned.Load(),
+		AuthorizerAbandonedRunning: int(s.sec.abandonedRunning.Load()),
+		AuthorizerLate:             s.sec.late.Load(),
+		AuthorizerNotCalled:        s.sec.notCalled.Load(),
 	}
+	if e := s.sgEngine; e != nil {
+		st.SettingGroupCallbacksAbandoned = e.abandoned.Load()
+		st.SettingGroupCallbacksAbandonedRunning = int(e.abandonedRunning.Load())
+	}
+	st.ReportBufferCallsAbandoned, st.ReportBufferCallsAbandonedRunning = s.reportEngine.abandonedCounts()
+	if e := s.gooseEngine; e != nil {
+		t, r := e.abandoned.counts()
+		st.PublisherCallsAbandoned += t
+		st.PublisherCallsAbandonedRunning += r
+	}
+	if e := s.svEngine; e != nil {
+		t, r := e.abandoned.counts()
+		st.PublisherCallsAbandoned += t
+		st.PublisherCallsAbandonedRunning += r
+	}
+	if c, ok := s.sampled.loaded(); ok {
+		st.ClockCallsAbandoned, st.ClockCallsAbandonedRunning = c.s.Abandoned()
+	}
+	return st
 }
 
 // FlushLogs waits until the log records of the server queued before the
@@ -609,6 +728,10 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 	if errs := model.ValidateWith(servermodel.ValidateOptions{AllowEmptyReportDatSet: opts.AllowEmptyReportDatSet}); len(errs) > 0 {
 		return nil, fmt.Errorf("iec61850: model validation failed (%d errors): %w", len(errs), errors.Join(errs...))
 	}
+	authTimeout, err := authorizeTimeout(opts.AuthorizeTimeout)
+	if err != nil {
+		return nil, err
+	}
 
 	// The server's records reach the application's handler on a
 	// goroutine of their own: no request, worker or engine goroutine
@@ -652,7 +775,7 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 	if mmsOpts.JournalProvider != nil && mjp == nil {
 		mmsOpts.JournalProvider = guardJournal(mmsOpts.JournalProvider, cb)
 	}
-	sec := &serverSecurity{authorize: opts.Authorize, events: opts.SecurityEvents, cb: cb, logger: logger}
+	sec := &serverSecurity{authorize: opts.Authorize, events: opts.SecurityEvents, cb: cb, logger: logger, timeout: authTimeout}
 	if opts.Authorize != nil {
 		mmsOpts.Authorize = sec.mmsAuthorizer(mmsOpts.Authorize)
 	}
@@ -664,6 +787,10 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 	maxConns := maxConnsOrDefault(opts.MaxConnections)
 	if mmsOpts.MaxAssociations == 0 {
 		mmsOpts.MaxAssociations = maxConns
+	}
+	sec.maxPending, sec.maxPendingSource = max(maxConns, mmsOpts.MaxAssociations), mmsOpts.MaxAssociationsPerSource
+	if sec.maxPendingSource <= 0 {
+		sec.maxPendingSource = max(1, min(defaultPendingPerSource, mmsOpts.MaxAssociations-1))
 	}
 
 	mmsSrv := mms.NewServer(mmsOpts)
@@ -692,6 +819,7 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 		reportBufferStage:  opts.ReportBufferStage,
 		minIntgPd:          minIntgPdMillis(opts.MinIntegrityPeriod),
 		maxConns:           maxConns,
+		refusedCloses:      make(chan struct{}, maxConns),
 		cb:                 cb,
 		sec:                sec,
 	}
@@ -701,6 +829,7 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 		// association served by the MMS server directly) have a lane of
 		// the server.
 		sec.fallback = s.newObserverLane()
+		sec.fallback.fallback = true
 		sec.fallback.end()
 	}
 
@@ -956,14 +1085,22 @@ func parseSGCBStoreKey(itemID string) (subfield string, ok bool) {
 // operate) and waits for them for at most 5 seconds. A task that ignores
 // its context past that is abandoned: Close goes on, the task stays
 // counted, the control's result is discarded and its CommandTermination is
-// not sent. Close may be called from OnExecute and the other background
-// callbacks: it does not wait for the task it is called on.
+// not sent. Once Close has begun, every Select and Operate is refused, of
+// the associations that stay open too, and an operate whose check returns
+// is not carried out: OnOperate and OnExecute are not called for it
+// (since v1.37.0). Close does not wait for requests: OnOperate of an
+// operate whose checks passed just before Close may begin as Close
+// returns; Shutdown waits for it within its bound. Close may be
+// called from OnExecute and the other background callbacks: it does not
+// wait for the task it is called on.
 //
 // Close then waits, within the same 5 seconds, for the observer calls
 // queued before it (OnConnect, OnDisconnect, SecurityEvents) and for the
 // log records queued before it to be delivered (since v1.32.0); a lane
 // whose observer does not return is counted in
-// [ServerStats].ObservationsAbandoned.
+// [ServerStats].ObservationsAbandoned. When the 5 seconds have passed
+// before the engines were stopped, Close takes up to 100 ms longer for the
+// engines and observers that nothing holds to end (since v1.37.0).
 //
 // Note: Close does not close the underlying MMS server or any active
 // connections. Use context cancellation to stop [Server.Serve] or
@@ -971,33 +1108,57 @@ func parseSGCBStoreKey(itemID string) (subfield string, ok bool) {
 func (s *Server) Close() {
 	ctx, cancel := context.WithTimeout(context.Background(), closeTaskBudget)
 	defer cancel()
-	if err := s.close(ctx); err != nil {
-		s.logger.Warn("iec61850: close stopped waiting for background control tasks", "error", err, "abandoned", s.bg.abandoned.Load())
-	}
+	_ = s.close(ctx)
 }
 
-// close is Close with the wait for the background tasks bounded by ctx;
-// it returns ctx's error when it stopped waiting.
+// closeGrace is the time the engines and observers have to end when the
+// bound of Close or Shutdown has passed before they were stopped.
+const closeGrace = 100 * time.Millisecond
+
+// close is Close with the waits bounded by ctx (and closeGrace); it
+// returns ctx's error when it stopped waiting. Each wait that stops waiting for application
+// code counts it in ServerStats and logs it once at Warn.
 func (s *Server) close(ctx context.Context) error {
-	err := s.bg.stop(ctx)
+	// From here on no operate or select is taken, and none that a check or
+	// OnOperate still holds goes on.
+	s.controlsEnded.Store(true)
+	n, err := s.bg.stopCounting(ctx)
+	if n > 0 {
+		s.logger.Warn("iec61850: close stopped waiting for background control tasks", "abandoned", n, "error", err)
+	}
 	s.stopControls()
+	// Every engine is told to stop before one of them is waited for, so
+	// that the others end while application code holds one. What ended ctx
+	// before (a control task, a request that still runs) left them no time:
+	// they have closeGrace of their own then. So those that no application
+	// code holds end uncounted.
 	if s.reportEngine != nil {
-		if rerr := s.reportEngine.stop(ctx); rerr != nil {
-			s.logger.Warn("iec61850: close stopped waiting for the report engine", "error", rerr)
-			if err == nil {
-				err = rerr
-			}
+		s.reportEngine.signalStop()
+	}
+	if s.gooseEngine != nil {
+		s.gooseEngine.cancel()
+	}
+	if s.svEngine != nil {
+		s.svEngine.cancel()
+	}
+	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || ok && time.Until(deadline) < closeGrace {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), closeGrace)
+		defer cancel()
+	}
+	if s.reportEngine != nil {
+		// It counts and logs the goroutines it stops waiting for.
+		if rerr := s.reportEngine.stop(ctx); rerr != nil && err == nil {
+			err = rerr
 		}
 	}
-	// The publishers' goroutines are waited for within ctx: an SV
-	// publisher's Transport or Source that does not return is abandoned
-	// (before v1.32.0 Close waited for it without a bound).
+	// The publishers are closed within ctx: a Transport or SV Source
+	// that does not return is abandoned, counted and logged by the engine
+	// (before v1.32.0 Close waited for it without a bound; before v1.37.0
+	// it was logged only).
 	for _, e := range s.publishingEngines() {
-		if perr := e.stop(ctx); perr != nil {
-			s.logger.Warn("iec61850: close stopped waiting for the publishers", "engine", e.name, "error", perr)
-			if err == nil {
-				err = perr
-			}
+		if perr := e.stop(ctx); perr != nil && err == nil {
+			err = perr
 		}
 	}
 	if s.journalEngine != nil {
@@ -1006,6 +1167,16 @@ func (s *Server) close(ctx context.Context) error {
 	if s.sgEngine != nil {
 		if n := s.sgEngine.stop(); n > 0 {
 			s.logger.Warn("iec61850: close did not wait for running setting group callbacks", "abandoned", n)
+		}
+	}
+	// A call of ServerOptions.Clock in progress is waited for within ctx
+	// (since v1.37.0).
+	if c, ok := s.sampled.loaded(); ok {
+		if cerr := c.s.Wait(ctx); cerr != nil {
+			s.logger.Warn("iec61850: close stopped waiting for the Clock", "error", cerr)
+			if err == nil {
+				err = cerr
+			}
 		}
 	}
 	// The accessors report the journal and setting group engines as gone.
@@ -1056,14 +1227,15 @@ func (s *Server) publishingEngines() []publishingEngine {
 // Shutdown waits at most until ctx ends and at most 5 s in all (since
 // v1.32.0), also for a ctx without a deadline such as
 // context.Background(): when the 5 s end first, it stops waiting as when
-// ctx ends, and returns [context.DeadlineExceeded].
+// ctx ends, and returns [context.DeadlineExceeded]. It then takes up to
+// 100 ms longer for its engines and observers to end (since v1.37.0).
 //
 // When Shutdown returns nil, every connection goroutine that
 // ListenAndServe started has returned: its [Server.Serve] has released
 // what the association held, and its observer calls (OnDisconnect
 // included) have been made. When ctx ends while such a goroutine still
-// runs (held by application code that ignores its context, such as an
-// Authorizer or a variable's Read), or an observer has not returned,
+// runs (held by application code that ignores its context, such as a
+// variable's Read), or an observer has not returned,
 // Shutdown stops waiting, stops the engines and returns ctx's error: the
 // goroutine is counted in [ServerStats].ConnectionsAbandoned and
 // ListenAndServe stops waiting for it too; the observer's lane is
@@ -1301,6 +1473,11 @@ func (s *Server) Serve(ctx context.Context, conn mms.Transport) (err error) {
 	if s.onConnect != nil {
 		lane.put(observation{kind: observeConnect, conn: ev})
 	}
+	if s.sec.active() {
+		if src := sourceOf(ev.RemoteAddr); src.IsValid() {
+			ctx = context.WithValue(ctx, peerSourceKey{}, src)
+		}
+	}
 	// The gate orders reports after the response to the request that
 	// triggered them (see respGate).
 	gate := newRespGate()
@@ -1414,12 +1591,12 @@ func (s *Server) listenAndServeWithHooks(ctx context.Context, ln mms.TransportLi
 		s.lnMu.Lock()
 		if s.shutdown {
 			s.lnMu.Unlock()
-			_ = transport.Close()
+			s.closeRefused(ctx, down, transport)
 			return mms.ErrServerClosed
 		}
 		if len(s.conns) >= s.maxConns {
 			s.lnMu.Unlock()
-			_ = transport.Close()
+			s.closeRefused(ctx, down, transport)
 			if s.connsRefused.Add(1) == 1 {
 				s.logger.Warn("iec61850: connection refused: MaxConnections served", "max", s.maxConns)
 			} else {
@@ -1455,6 +1632,40 @@ func (s *Server) listenAndServeWithHooks(ctx context.Context, ln mms.TransportLi
 			}
 		})
 	}
+}
+
+// closeRefused closes a transport that ListenAndServe does not serve, on
+// a goroutine of its own, so that a Close that does not return holds
+// neither the accept loop nor Shutdown. At most MaxConnections of them
+// run: with that many, closeRefused waits until one returns, or until
+// ListenAndServe is to return (one more then runs).
+func (s *Server) closeRefused(ctx context.Context, down <-chan struct{}, t mms.Transport) {
+	placed := true
+	select {
+	case s.refusedCloses <- struct{}{}:
+	default:
+		s.logger.Warn("iec61850: accepting no connection: the Close of MaxConnections refused ones has not returned", "max", s.maxConns)
+		select {
+		case s.refusedCloses <- struct{}{}:
+		case <-ctx.Done():
+			placed = false
+		case <-down:
+			placed = false
+		}
+	}
+	s.refusedClosesRunning.Add(1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				_ = s.cb.recovered("Transport.Close", r)
+			}
+			s.refusedClosesRunning.Add(-1)
+			if placed {
+				<-s.refusedCloses
+			}
+		}()
+		_ = t.Close()
+	}()
 }
 
 // waitConnsOf waits for the connection goroutines of one ListenAndServe

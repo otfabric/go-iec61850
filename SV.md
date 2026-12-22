@@ -390,8 +390,10 @@ warnings.
 
 Since v1.32.0 neither is called on the goroutines that send, receive or
 supervise frames: the `Metrics` calls are queued for a goroutine of the
-publisher or subscriber (`ObservationQueue`, default 1024 calls) and the
-log records for another (256 records); a full queue drops and counts in
+publisher or subscriber (`ObservationQueue`, default 1024 calls; those
+that report an anomaly, `FrameDropped` except `filtered` and `Event`, have
+a queue and a goroutine of their own since v1.37.0) and the log records
+for another (256 records); a full queue drops and counts in
 `ObservationStats().Dropped`, and `FlushObservations` waits for the
 queue. `Subscriber.Counters()` counts every frame and event without
 application code. `Now` and `Clock` are read on a sampler goroutine, so

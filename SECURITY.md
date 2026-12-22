@@ -179,7 +179,11 @@ IEC 61850 and the server allow.
 A decision that panics refuses; one that calls `runtime.Goexit` refuses
 and ends the association. A decision that allows after the association
 ended, after `Server.Close` or after `Server.Shutdown` started refuses
-with `ErrDecisionEnded`. A refusal leaves the association open, and its
+with `ErrDecisionEnded`. A decision of `Authorize` that has not returned
+within `ServerOptions.AuthorizeTimeout` (5 s by default, at most 1 min;
+since v1.37.0) refuses with a reason matching `ErrDecisionTimedOut`; it
+is counted until it returns, and the next decisions of its association
+are refused without calling it meanwhile. No option removes the bound. A refusal leaves the association open, and its
 error text stays local (logged, and in `SecurityEvent.Err`).
 
 Three allowed operations grant more than themselves and are not asked
@@ -269,6 +273,12 @@ nesting, value counts) are go-mms's:
 | Pause after a temporary accept error | 5 ms doubling to 1 s, as `net/http`; reset by an accepted connection | none | `Server.ListenAndServe` | `TestServer_AcceptBackoff` |
 | BRCB buffer | 1000 entries, no byte limit; the oldest entry goes, `BufOvfl` | `ServerOptions.NewReportBuffer` (`NewMemoryReportBuffer(entries, bytes)`) | report engine | `TestMemoryReportBuffer_EntryLimit`, `TestMemoryReportBuffer_ByteLimit` |
 | Changes of an application BRCB buffer waiting to be applied | 1000 per BRCB; an entry created beyond it is lost, `BufOvfl`, `ServerStats.ReportBufferStageOverflows` | `ServerOptions.ReportBufferStage` | report engine | `TestReportBufferStage_OverflowSetsBufOvfl`, `TestBufferStage_RemoveAndPurge` |
+| Time an `Authorizer` decision takes | 5 s (since v1.37.0): a decision answers within a request's time. One that has not returned refuses its operation (`ErrDecisionTimedOut`), is counted in `ServerStats.AuthorizerAbandoned` while it runs, and the next decisions of its association are refused without calling it until it returns (`AuthorizerNotCalled`) | `ServerOptions.AuthorizeTimeout`, at most `MaxAuthorizeTimeout` (1 min); a negative or larger value is an error of `NewServer`; no value removes the bound | `serverSecurity.call` (`server_security.go`) | `TestAuthorizer_BoundedAtEveryDecisionPoint`, `TestAuthorizer_TimeoutOption`, `TestNewServer_AuthorizeTimeoutRange` |
+| `Authorizer` calls at once, those that did not return included | `MaxConnections` in the server (`MMS.MaxAssociations` when that is more), and of one source its share of the associations (8 by default); beyond either, operations are refused without a call (`AuthorizerNotCalled`; since v1.37.0) | `ServerOptions.MaxConnections`, `ServerOptions.MMS.MaxAssociationsPerSource` | `server_security.go` | `TestAuthorizer_AbandonedAcrossReconnectsBounded`, `TestAuthorizer_AbandonedCallsPerSource` |
+| Observer lanes of ended associations | `MaxConnections` and 16 to 128 more, and those of the associations open when that is reached; beyond it the observations of further associations are dropped and counted until one ends (`ObservationsDropped`, `SecurityEventsDropped`; since v1.37.0) | `ServerOptions.MaxConnections` | `observer_lane.go` | `TestObserverLanes_AcrossReconnectsBounded` |
+| Publishers of one server that are closing | 4 for each control block, and none started while a call of an earlier one does not return; the enable is answered temporarily-unavailable (since v1.37.0) | none | `close_accounting.go` | `TestControlBlock_ToggleWithHeldSendBounded`, `TestControlBlock_FastToggleBounded` |
+| Checks of a cancelled time activated operate | one run per control; a further Operate is refused until it returned (`ControlTasksAbandoned`; since v1.37.0) | none | `control_server.go` | `TestControl_CancelledCheckHeldOnce`, `TestControl_CancelEndsTheCheckContext` |
+| Refused connections that are closing | `MaxConnections`; at the bound nothing is accepted (`RefusedClosesRunning`; since v1.37.0) | `ServerOptions.MaxConnections` | `Server.ListenAndServe` | `TestListenAndServe_RefusedTransportCloseHeld` |
 | Streams a GOOSE subscription supervises | 4096: the largest substations publish a few thousand GOOSE streams in all, which a subscription without filters sees. A frame of a new stream is dropped, `StreamsRefused`, `FrameDropped("streams")`; known streams go on | `goose.SubscriptionConfig.MaxStreams` | `goose.Subscriber` | `goose` `TestMaxStreams_Boundaries`, `TestMaxStreams_NewStreamAtLimitAllocatesNothing` |
 | Streams an SV subscription supervises | 4096: a process bus carries some hundreds of SV streams; the limit also bounds the supervision scan. As GOOSE | `sv.SubscriptionConfig.MaxStreams` | `sv.Subscriber` | `sv` `TestMaxStreams_Boundaries`, `TestMaxStreams_NewStreamAtLimitAllocatesNothing` |
 | GOOSE decoding | nesting depth 16, 4096 data elements (`goose.DefaultLimits`); `ErrLimitExceeded` | `goose.SubscriberConfig.Limits` | `goose.Decode`, subscriber | `TestDecodeLimits` |

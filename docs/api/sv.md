@@ -105,7 +105,7 @@ DefaultASDUQueue is the default of SubscriptionConfig.ASDUQueue: the number of r
 const DefaultCloseTimeout = 5 * time.Second
 ```
 
-DefaultCloseTimeout bounds how long [Subscription.Close](#func-subscription-close) and [Subscriber.Close](#func-subscriber-close) wait for an OnASDU call in progress to return.
+DefaultCloseTimeout bounds how long [Subscription.Close](#func-subscription-close) and [Subscriber.Close](#func-subscriber-close) wait for an OnASDU call in progress to return, and how long [Publisher.Close](#func-publisher-close) and [Publisher.CloseContext](#func-publisher-closecontext) drain the publisher (since v1.37.0).
 
 ```go
 const DefaultDecodeErrorQueue = 64
@@ -958,6 +958,8 @@ type Metrics interface {
 
 Metrics receives counters from publishers and subscribers. Embed [NopMetrics](#type-nopmetrics) to implement only the hooks you need.
 
+The calls that report an anomaly, FrameDropped (except "filtered") and Event, have a queue of the same size and a goroutine of their own (since v1.37.0): frames as usual, and a method that does not return for them, neither take their place nor hold them back. An implementation is therefore called from two goroutines.
+
 The methods are never called on the goroutine that sends or receives frames, nor on the supervision goroutine: each call is queued, in order, for a goroutine of the publisher or subscriber that makes the calls one at a time (see [ObservationStats](#type-observationstats)). A queued call holds no lock of the library, so a method may call any method of the publisher or subscriber. A call that arrives while the queue holds DefaultObservationQueue calls (or the configured ObservationQueue) is dropped and counted in ObservationStats.Dropped; the library's own counters ([Subscriber.Counters](#func-subscriber-counters), [PublisherState](#type-publisherstate)) count every frame. Before v1.32.0 the methods were called on the sending, receiving and supervision goroutines.
 
 ### type NopMetrics
@@ -1033,12 +1035,21 @@ type ObservationStats struct {
 	// Abandoned is the number of closes that stopped waiting for the
 	// observations because their bound ended first.
 	Abandoned uint64
+
+	// SecurityDropped is the number of Metrics calls that report an
+	// anomaly (see [Metrics]) among Dropped. Since v1.37.0.
+	SecurityDropped uint64
+
+	// AbandonedRunning is the number of Metrics calls and log handler
+	// calls that a close stopped waiting for and that have not returned
+	// yet. Since v1.37.0.
+	AbandonedRunning int
 }
 ```
 
 ObservationStats counts the observations of a publisher or subscriber: its [Metrics](#type-metrics) calls and the records of its Logger.
 
-Both are delivered off the sending and receiving goroutines, each in order on a goroutine of its own that is started when an observation is queued and ends when none is left: the Metrics calls through a queue of ObservationQueue calls, the log records through a queue of 256. The two are not ordered with respect to each other. The Logger's handler (Enabled, Handle, WithAttrs, WithGroup) runs only on the delivering goroutine: a record is queued unless the handler declined its level when last asked, less than a second ago (so a level enabled later is seen within a second), and its values are formatted when it is delivered. Close stops the deliveries: it waits for the observations queued before it within its bound, and later ones are dropped.
+All are delivered off the sending and receiving goroutines, in three queues, each in order on a goroutine of its own that is started when an observation is queued and ends when none is left: the Metrics calls through a queue of ObservationQueue calls, those that report an anomaly (see [Metrics](#type-metrics)) through another of that size, and the log records through a queue of 256. The three are not ordered with respect to each other. The Logger's handler (Enabled, Handle, WithAttrs, WithGroup) runs only on the delivering goroutine: a record is queued unless the handler declined its level when last asked, less than a second ago (so a level enabled later is seen within a second), and its values are formatted when it is delivered. Close stops the deliveries: it waits for the observations queued before it within its bound, and later ones are dropped.
 
 ### type OptFlds
 
@@ -1103,6 +1114,11 @@ type Publisher struct {
 
 	// Scratch storage of the sending goroutine.
 
+	// run is the Run in progress, nil when none runs; self is its
+	// goroutine, so that a Close called from the Transport or the Source
+	// does not wait for itself. A Run that a Close stopped waiting for is
+	// counted in abandoned and, until it returns, abandonedRunning.
+
 }
 ```
 
@@ -1122,9 +1138,19 @@ NewPublisher validates cfg and returns a publisher on t.
 func (p *Publisher) Close() error
 ```
 
-Close stops Run. It does not close the transport.
+Close stops Run. It does not close the transport. Close is CloseContext with a context of DefaultCloseTimeout.
 
-Close does not wait for the Metrics calls and log records already queued: they are still delivered (use [Publisher.FlushObservations](#func-publisher-flushobservations) to wait for them), and later ones are dropped and counted.
+#### func (Publisher) CloseContext
+
+```go
+func (p *Publisher) CloseContext(ctx context.Context) error
+```
+
+CloseContext stops Run, as Close does, and drains the publisher within a bound: it waits for a Run in progress to return (it returns at once unless the Transport's Send or the Source holds it), for a call of the Clock in progress and for the Metrics calls and log records already queued, until ctx is done and at most DefaultCloseTimeout in all, whatever ctx. It then returns nil, or ctx's error or context.DeadlineExceeded when it stopped waiting: the observations still queued are dropped and counted ([ObservationStats](#type-observationstats).Dropped), and a Run held by the Transport or the Source, or a call of the Clock, that has not returned is abandoned and counted ([PublisherState](#type-publisherstate). SendAbandoned and SendAbandonedRunning, ClockAbandoned and ClockAbandonedRunning) until it returns.
+
+Called from the Transport's Send or the Source, it does not wait for the Run it is called from; called from a Metrics method or the Logger's handler, it does not wait for that call's queue. CloseContext is safe to call more than once and from several goroutines; each call waits as above, and a Run is counted as abandoned once.
+
+Since v1.37.0. Before, Close did not wait: the observations queued were delivered after it returned, and a Send or Source call that did not return was counted nowhere.
 
 #### func (Publisher) Config
 
@@ -1153,7 +1179,7 @@ ObservationStats returns the counts of the publisher's Metrics calls and log rec
 #### func (Publisher) Run
 
 ```go
-func (p *Publisher) Run(ctx context.Context) error
+func (p *Publisher) Run(ctx context.Context) (err error)
 ```
 
 Run sends the stream until ctx is done (returning nil) or the publisher is closed (returning nil). Transport errors are counted and logged but do not stop Run, except ErrClosed from the transport, which is returned. Run may be called only once at a time.
@@ -1352,6 +1378,20 @@ type PublisherState struct {
 
 	// Rate is the configured rate in samples per second.
 	Rate float64
+
+	// SendAbandoned counts the Runs that a [Publisher.CloseContext] (or
+	// Close) stopped waiting for at its bound, held by the Transport's
+	// Send or the Source; it only grows. SendAbandonedRunning is how many
+	// of them have not returned yet. Since v1.37.0.
+	SendAbandoned        uint64
+	SendAbandonedRunning int
+
+	// ClockAbandoned counts the calls of PublisherConfig.Clock (or Now)
+	// that a [Publisher.CloseContext] (or Close) stopped waiting for at
+	// its bound; it only grows. ClockAbandonedRunning is how many of them
+	// have not returned yet. Since v1.37.0.
+	ClockAbandoned        uint64
+	ClockAbandonedRunning int
 }
 ```
 
@@ -1663,7 +1703,7 @@ CheckTimeouts runs one timeout check (Run calls it periodically).
 func (s *Subscriber) Close() error
 ```
 
-Close stops Run and closes every subscription. It does not close the transport. Run returns nil, also when it is waiting for a frame on a transport that delivers none: Close ends the context Run gives to the transport's Recv. Close does not wait for Run to return. It waits for the OnASDU calls in progress as [Subscription.Close](#func-subscription-close) does, and stops the OnDecodeError calls and waits for those queued (see [SubscriberConfig.DecodeErrorQueue](#func-subscriberconfig-decodeerrorqueue)), at most DefaultCloseTimeout in all, and then returns [context.DeadlineExceeded](https://pkg.go.dev/context#DeadlineExceeded). Close is safe to call more than once and from multiple goroutines, OnASDU and OnDecodeError included.
+Close stops Run and closes every subscription. It does not close the transport. Run returns nil, also when it is waiting for a frame on a transport that delivers none: Close ends the context Run gives to the transport's Recv. Close does not wait for Run to return. It waits for the OnASDU calls in progress as [Subscription.Close](#func-subscription-close) does, and stops the OnDecodeError calls and waits for those queued (see [SubscriberConfig.DecodeErrorQueue](#func-subscriberconfig-decodeerrorqueue)), and waits for a call of SubscriberConfig.Now in progress (since v1.37.0; one that has not returned is counted in [SubscriberCounters](#type-subscribercounters).ClockAbandoned), at most DefaultCloseTimeout in all, and then returns [context.DeadlineExceeded](https://pkg.go.dev/context#DeadlineExceeded). Close is safe to call more than once and from multiple goroutines, OnASDU and OnDecodeError included.
 
 #### func (Subscriber) Counters
 
@@ -1838,6 +1878,13 @@ type SubscriberCounters struct {
 	// Events counts the events of the subscriptions (Metrics.Event);
 	// EventsDropped those dropped because the event queue was full.
 	Events, EventsDropped uint64
+
+	// ClockAbandoned counts the calls of SubscriberConfig.Now that a
+	// Close stopped waiting for at its bound; it only grows.
+	// ClockAbandonedRunning is how many of them have not returned yet.
+	// Since v1.37.0.
+	ClockAbandoned        uint64
+	ClockAbandonedRunning int
 }
 ```
 

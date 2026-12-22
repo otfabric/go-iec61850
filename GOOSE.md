@@ -204,12 +204,12 @@ Supervision is per stream (source MAC, APPID, gocbRef):
 | Event | Condition |
 |---|---|
 | `EventMessage` | a valid frame (`NewState` when stNum advanced) |
-| `EventTimeout` | no frame within the last timeAllowedToLive |
+| `EventTimeout` | no frame accepted within the last timeAllowedToLive: a frame out of order does not refresh it (since v1.37.0) |
 | `EventStNumGap` | stNum skipped states |
 | `EventSqNumGap` | sqNum skipped retransmissions |
 | `EventDuplicate` | same stNum and sqNum again |
-| `EventOutOfOrder` | an older stNum/sqNum |
-| `EventRestart` | publisher restart: stNum went back to 0 or 1, or stNum/sqNum did not advance (or stNum went down), while `T` is after that of the last accepted state (7-2 18.2.3.5: T only changes with a new state); with an older or equal `T` the frame is out of order (`EventOutOfOrder`, not delivered as a new state) |
+| `EventOutOfOrder` | an older stNum/sqNum; neither the supervision nor the status changes (since v1.37.0; before, the status stayed `ok`) |
+| `EventRestart` | publisher restart: stNum went back to 0 or 1, or stNum/sqNum did not advance (or stNum went down), while `T` is after that of the last accepted state (7-2 18.2.3.5: T only changes with a new state); with an older or equal `T` the frame is out of order (`EventOutOfOrder`, not delivered as a new state) while the timeAllowedToLive of the last accepted frame runs. A publisher's `T` must not go back across a restart; one whose `T` does is taken for restarted once that timeAllowedToLive has passed: the stream times out, and its next lower stNum (or lower sqNum of the same stNum) is a restart (since v1.37.0) |
 | `EventInvalid` | validation failed |
 | `EventSupervision` | the stream status changed |
 
@@ -345,8 +345,9 @@ sub, _ := goose.NewSubscriber(rx, goose.SubscriberConfig{})
   `ReplayResetAfter` or the publisher continues from a persisted
   `NextSPDUNumber` (`InitialSPDUNumber`). Refusals are counted in
   `Transport.Stats` and reported to `Config.OnReject` and the `Logger`,
-  which run on an observer goroutine through a bounded queue
-  (`Stats.EventsDropped`), never on the receive goroutine. A
+  which run on a goroutine each behind a bounded queue of their own
+  (`Stats.RejectionsDropped`, `Stats.LogRecordsDropped`), never on the
+  receive goroutine. A
   `KeyProvider` other than `KeyRing` is not called on the receive
   goroutine either: the transport verifies with the keys it holds, looks
   up an unknown key ID on a resolver goroutine (that SPDU is refused;
@@ -504,7 +505,10 @@ library's `ErrInvalidArgument` and `ErrProtocol`.
 Publisher and subscriber configs take a `*slog.Logger` (silent when nil)
 and a `goose.Metrics`, both delivered through bounded queues off the
 sending and receiving goroutines (`ObservationQueue`, default 1024
-calls; 256 log records):
+calls; 256 log records). The calls that report an anomaly
+(`FrameDropped` except `filtered`, `Event` except `EventMessage`) have a
+queue of the same size and a goroutine of their own, so a `Metrics` is
+called from two goroutines (since v1.37.0):
 
 ```go
 type Metrics interface {

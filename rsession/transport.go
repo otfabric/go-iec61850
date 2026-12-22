@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/otfabric/go-iec61850/internal/obs"
 	"github.com/otfabric/go-iec61850/l2"
 )
 
@@ -166,8 +167,9 @@ type Config struct {
 	// OnReject, when non-nil, is called with every refused datagram's
 	// sender and the reason, for a security event log. It runs on an
 	// observer goroutine, not the receive goroutine, in the order of the
-	// refusals: refusals wait for it in a bounded queue, and those that
-	// do not fit are counted in Stats.EventsDropped and not reported. A
+	// refusals: 256 refusals wait for it, in a queue that nothing else
+	// shares, and those that do not fit are counted in
+	// Stats.RejectionsDropped and not reported. A
 	// refusal is counted in Stats before it is queued. OnReject may call
 	// [Transport.Close], which does not wait for it.
 	//
@@ -176,10 +178,13 @@ type Config struct {
 	// and counted in Stats.CallbacksRecovered, and the transport goes on.
 	OnReject func(from netip.AddrPort, err error)
 
-	// Logger receives transport diagnostics. Nil disables logging. The
-	// diagnostics of the receive goroutine (the refusals, at debug level,
-	// and receive errors) are logged on the observer goroutine, through
-	// the queue of OnReject.
+	// Logger receives transport diagnostics. Nil disables logging. Its
+	// handler is called on a goroutine of its own, through a queue of 256
+	// records (Stats.LogRecordsDropped): one that does not return holds
+	// back neither the transport nor OnReject, and one that panics is
+	// recovered (since v1.37.0; before, records and refusals shared one
+	// queue and goroutine, and a panic of the handler could end the
+	// process).
 	Logger *slog.Logger
 
 	// Now is not called.
@@ -237,10 +242,19 @@ type Stats struct {
 	// UnknownKey.
 	KeyLookupsOverShare uint64
 
-	// EventsDropped counts refusals and diagnostics that were not passed
-	// to OnReject and the Logger because the observer's queue was full.
-	// The refusals are counted all the same.
+	// EventsDropped is the sum of RejectionsDropped and
+	// LogRecordsDropped.
 	EventsDropped uint64
+
+	// RejectionsDropped counts refusals that were not passed to OnReject
+	// because its queue was full. They are counted by reason all the
+	// same. Since v1.37.0.
+	RejectionsDropped uint64
+
+	// LogRecordsDropped counts log records that were not passed to the
+	// Logger's handler because their queue was full or Close found them
+	// queued. Since v1.37.0.
+	LogRecordsDropped uint64
 
 	// CallbacksAbandoned counts the goroutines that ran application code
 	// (OnReject, the Logger, the KeyProvider) when Close was called:
@@ -266,6 +280,7 @@ type Transport struct {
 	remote    netip.AddrPort
 	etherType uint16
 	payload   PayloadType
+	logs      *obs.Logs // the lane of Config.Logger
 	logger    *slog.Logger
 	guard     *replayGuard
 
@@ -279,14 +294,13 @@ type Transport struct {
 	sent, sendErrors, received, dropped, ignored           atomic.Uint64
 	malformed, unsecured, unknownKey, authFailed, replayed atomic.Uint64
 	otherErrors, notAllowed, callbacksRecovered            atomic.Uint64
-	eventsDropped, callbacksAbandoned, streamsRefused      atomic.Uint64
+	rejectionsDropped, callbacksAbandoned, streamsRefused  atomic.Uint64
 
 	// verifyKeys is what the receive goroutine verifies with: a KeyRing
 	// itself, or keyCache over another provider; nil without keys.
 	verifyKeys KeyProvider
 	keyCache   *keyCache
-	// events queues refusals and diagnostics for the observer; nil
-	// without OnReject and Logger.
+	// events queues refusals for the observer; nil without OnReject.
 	events chan event
 	// The workers that run application code; nil when not needed.
 	observer, resolver, refresher *worker
@@ -347,10 +361,8 @@ func Open(cfg Config) (*Transport, error) {
 		cfg.KeyRefresh = DefaultKeyRefresh
 	}
 	t.cfg = cfg
-	t.logger = cfg.Logger
-	if t.logger == nil {
-		t.logger = slog.New(slog.DiscardHandler)
-	}
+	t.logs = obs.NewLogs(cfg.Logger, nil)
+	t.logger = t.logs.Logger()
 	t.remote = cfg.RemoteAddr
 	if t.remote.IsValid() && t.remote.Port() == 0 {
 		t.remote = netip.AddrPortFrom(t.remote.Addr(), DefaultPort)
@@ -397,7 +409,7 @@ func Open(cfg Config) (*Transport, error) {
 		t.startWorker(t.resolver, t.resolve)
 		t.startWorker(t.refresher, t.refreshKeys)
 	}
-	if cfg.OnReject != nil || cfg.Logger != nil {
+	if cfg.OnReject != nil {
 		t.events = make(chan event, eventQueue)
 		t.observer = &worker{done: make(chan struct{})}
 		t.startWorker(t.observer, t.observe)
@@ -525,16 +537,21 @@ func (t *Transport) HardwareAddr() l2.MAC { return t.cfg.HardwareAddr }
 
 // Stats returns the transport counters.
 func (t *Transport) Stats() Stats {
+	logs := t.logs.Stats()
+	logCallsAbandoned, _ := t.logs.CallsAbandoned()
+	rejections := t.rejectionsDropped.Load()
 	return Stats{
 		Sent: t.sent.Load(), SendErrors: t.sendErrors.Load(), Received: t.received.Load(),
 		Dropped: t.dropped.Load(), Ignored: t.ignored.Load(), Malformed: t.malformed.Load(),
 		Unsecured: t.unsecured.Load(), UnknownKey: t.unknownKey.Load(), AuthFailed: t.authFailed.Load(),
 		Replayed: t.replayed.Load(), OtherErrors: t.otherErrors.Load(),
-		NotAllowed: t.notAllowed.Load(), CallbacksRecovered: t.callbacksRecovered.Load(),
+		NotAllowed: t.notAllowed.Load(), CallbacksRecovered: t.callbacksRecovered.Load() + logs.Recovered + logs.Exited,
 		StreamsRefused:    t.streamsRefused.Load(),
 		KeyLookupsDropped: t.keyLookupsDropped(), KeyLookupsOverShare: t.keyLookupsOverShare(),
-		EventsDropped:      t.eventsDropped.Load(),
-		CallbacksAbandoned: t.callbacksAbandoned.Load(),
+		EventsDropped:      rejections + logs.Dropped,
+		RejectionsDropped:  rejections,
+		LogRecordsDropped:  logs.Dropped,
+		CallbacksAbandoned: t.callbacksAbandoned.Load() + logCallsAbandoned,
 	}
 }
 
@@ -739,7 +756,7 @@ func (t *Transport) receive() {
 				return
 			}
 			t.otherErrors.Add(1)
-			t.report(event{level: slog.LevelWarn, msg: "rsession: receive failed", err: err})
+			t.logger.Warn("rsession: receive failed", "error", err)
 			continue
 		}
 		t.handle(buf[:n], from)
@@ -864,7 +881,7 @@ func (t *Transport) reject(from netip.AddrPort, err error) {
 	default:
 		t.malformed.Add(1)
 	}
-	t.report(event{reject: true, from: from, err: err})
+	t.report(event{from: from, err: err})
 }
 
 // buildFrame returns the layer-2 frame of one APDU: FrameDst, src, the
