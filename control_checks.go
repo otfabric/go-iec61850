@@ -180,11 +180,33 @@ func (s *Server) performTests(ctx context.Context, reg *controlRegistration, req
 	if req.Operation != "operate" {
 		return nil
 	}
+	// No further check of an operate that ended while CheckInterlock ran.
+	if err := s.testsEnded(ctx, req, abort); err != nil {
+		return err
+	}
 	if err := s.positionTest(reg, req); err != nil {
 		return err
 	}
 	if req.Check.Has(CheckSynchroCheck) {
 		return s.synchroTest(ctx, reg, req, abort)
+	}
+	return nil
+}
+
+// testsEnded returns the refusal of an operate that a Cancel or the close
+// of the server ended while a check ran, or nil.
+func (s *Server) testsEnded(ctx context.Context, req ControlRequest, abort <-chan struct{}) error {
+	cancelled := errors.Is(context.Cause(ctx), errCancelledInTest)
+	select {
+	case <-abort:
+		cancelled = true
+	default:
+	}
+	switch {
+	case cancelled:
+		return newControlRefusal(req, req.Operation, AddCauseAbortionByCancel, errCancelledInTest)
+	case s.controlsEnded.Load():
+		return closedRefusal(req, req.Operation, ErrOperateFailed)
 	}
 	return nil
 }
@@ -374,6 +396,9 @@ func (s *Server) executeFn(reg *controlRegistration, req ControlRequest) func(co
 		return func(ctx context.Context, r ControlRequest) error {
 			if err := s.completeTravel(ctx, reg, r); err != nil {
 				return err
+			}
+			if s.controlsEnded.Load() {
+				return closedRefusal(r, "operate", ErrOperateFailed)
 			}
 			return execute(ctx, r)
 		}

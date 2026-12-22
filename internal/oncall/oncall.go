@@ -209,7 +209,8 @@ func On(k Kind) bool {
 const Bound = 5 * time.Second
 
 // Wait waits until done is closed, ctx is done or Bound has passed, and
-// returns nil, ctx's error or context.DeadlineExceeded.
+// returns nil, ctx's error or context.DeadlineExceeded. It returns nil
+// when done is closed, also for a ctx that has ended.
 func Wait(ctx context.Context, done <-chan struct{}) error {
 	_, err := WaitBound(ctx, done)
 	return err
@@ -228,7 +229,13 @@ func WaitBound(ctx context.Context, done <-chan struct{}) (atBound bool, err err
 	case <-done:
 		return false, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		// A ctx that had ended before does not hide that done is closed.
+		select {
+		case <-done:
+			return false, nil
+		default:
+			return false, ctx.Err()
+		}
 	case <-t.C:
 		d, ok := ctx.Deadline()
 		return !ok || d.After(limit), context.DeadlineExceeded

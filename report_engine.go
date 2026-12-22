@@ -60,6 +60,7 @@ type ReportEngine struct {
 	rcbs map[string]*rcbRuntime // keyed by "ldName/rcbItemID"
 
 	stopOnce sync.Once
+	waitOnce sync.Once // the wait for the goroutines
 	stopCh   chan struct{}
 	// wg holds the engine's goroutines; those a stop stopped waiting for
 	// (held by application code: a ReportBuffer) are counted in
@@ -267,6 +268,18 @@ func (re *ReportEngine) Stop() {
 // Warn) the goroutines it stopped waiting for. Only the first call stops
 // and waits.
 func (re *ReportEngine) stop(ctx context.Context) (err error) {
+	re.signalStop()
+	re.waitOnce.Do(func() {
+		var n int
+		if n, err = re.wg.wait(ctx, true); err != nil && re.logger != nil {
+			re.logger.Warn("iec61850: report engine stop stopped waiting for goroutines held by a ReportBuffer", "abandoned", n, "error", err)
+		}
+	})
+	return err
+}
+
+// signalStop stops the engine without waiting for its goroutines.
+func (re *ReportEngine) signalStop() {
 	re.stopOnce.Do(func() {
 		if re.stopLife != nil {
 			re.stopLife()
@@ -277,12 +290,7 @@ func (re *ReportEngine) stop(ctx context.Context) (err error) {
 			rt.stopIntegrityLocked()
 			rt.stopAggLocked()
 		})
-		var n int
-		if n, err = re.wg.wait(ctx, true); err != nil && re.logger != nil {
-			re.logger.Warn("iec61850: report engine stop stopped waiting for goroutines held by a ReportBuffer", "abandoned", n, "error", err)
-		}
 	})
-	return err
 }
 
 // abandonedCounts returns the engine's goroutines a stop stopped waiting

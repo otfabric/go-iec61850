@@ -4,6 +4,7 @@ package iec61850
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -662,4 +663,159 @@ func TestObserverLane_TakesAgainAfterTheObserverReturned(t *testing.T) {
 		}
 		_ = mc.Abort(context.Background())
 	})
+}
+
+// A check that returns after Close or Shutdown stopped waiting for it does
+// not operate the control, nor is a later command of an association that
+// stayed open taken (C7, C11).
+func TestControl_LateCheckAfterCloseDoesNotOperate(t *testing.T) {
+	for _, timed := range []bool{true, false} {
+		for _, shutdown := range []bool{false, true} {
+			t.Run(fmt.Sprintf("timed=%v/shutdown=%v", timed, shutdown), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					release := make(chan struct{})
+					var called atomic.Int64
+					count := func(context.Context, ControlRequest) error { called.Add(1); return nil }
+					srv, ln, _ := observedServer(t, ServerOptions{})
+					mustRegister(t, srv, "GGIO1.SPCTm", CtlModelDirectNormal, ControlHandler{
+						CheckInterlock: func(context.Context, ControlRequest) error { <-release; return nil },
+						CheckSynchro:   count, OnOperate: count, OnExecute: count})
+					c, mc, err := associate(t, ln)
+					if err != nil {
+						t.Fatal(err)
+					}
+					p := OperateParams{CtlVal: BoolCtlVal(true), CtlNum: 1, Check: CheckInterlockCheck | CheckSynchroCheck}
+					if timed {
+						p.OperTm = time.Now().Add(time.Second)
+					}
+					res := make(chan error, 1)
+					go func() { res <- c.Operate(context.Background(), mustParseRef(t, ctlTm), p) }()
+					time.Sleep(2 * time.Second)
+					if shutdown {
+						_ = srv.Shutdown(context.Background())
+					} else {
+						srv.Close()
+					}
+					time.Sleep(time.Hour)
+					close(release)
+					synctest.Wait()
+					if err := <-res; !timed && err == nil {
+						t.Error("the operate whose check returned after the close was answered positively")
+					}
+					if !shutdown {
+						if err := c.Operate(context.Background(), mustParseRef(t, ctlTm), OperateParams{CtlVal: BoolCtlVal(true), CtlNum: 2}); err == nil {
+							t.Error("an operate after Close was accepted")
+						}
+					}
+					if n := called.Load(); n != 0 {
+						t.Errorf("%d callbacks called after the server was closed", n)
+					}
+					_ = mc.Abort(context.Background())
+				})
+			})
+		}
+	}
+}
+
+// OnOperate of a time activated operate that returns after Close is not
+// followed by OnExecute.
+func TestControl_LateOnOperateAfterCloseDoesNotExecute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var executed atomic.Int64
+		srv, ln, _ := observedServer(t, ServerOptions{})
+		mustRegister(t, srv, "GGIO1.SPCTm", CtlModelDirectNormal, ControlHandler{
+			OnOperate: func(context.Context, ControlRequest) error { <-release; return nil },
+			OnExecute: func(context.Context, ControlRequest) error { executed.Add(1); return nil }})
+		c, mc, err := associate(t, ln)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := OperateParams{CtlVal: BoolCtlVal(true), CtlNum: 1, OperTm: time.Now().Add(time.Second)}
+		if err := c.Operate(context.Background(), mustParseRef(t, ctlTm), p); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		srv.Close()
+		close(release)
+		synctest.Wait()
+		if n := executed.Load(); n != 0 {
+			t.Errorf("OnExecute called %d times after Close", n)
+		}
+		_ = mc.Abort(context.Background())
+	})
+}
+
+// A Cancel answered positively means that the operate is not carried out,
+// also when operTm passes while the Authorizer or OnCancel decides it; one
+// that comes too late is refused, also when the operate has ended since.
+func TestControl_CancelDecidedAcrossOperTm(t *testing.T) {
+	for _, slow := range []string{"OnCancel", "Authorizer"} {
+		for _, check := range []time.Duration{3 * time.Second, 0} {
+			t.Run(fmt.Sprintf("%s/check=%v", slow, check), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var operated atomic.Int64
+					srv, ln, _ := observedServer(t, ServerOptions{Authorize: func(_ context.Context, r AuthorizationRequest) error {
+						if slow == "Authorizer" && r.Service == ACSICancel {
+							time.Sleep(time.Second)
+						}
+						return nil
+					}})
+					h := ControlHandler{
+						CheckInterlock: func(context.Context, ControlRequest) error { time.Sleep(check); return nil },
+						OnOperate:      func(context.Context, ControlRequest) error { operated.Add(1); return nil }}
+					if slow == "OnCancel" {
+						h.OnCancel = func(context.Context, ControlRequest) error { time.Sleep(time.Second); return nil }
+					}
+					mustRegister(t, srv, "GGIO1.SPCTm", CtlModelDirectNormal, h)
+					c, mc, err := associate(t, ln)
+					if err != nil {
+						t.Fatal(err)
+					}
+					p := OperateParams{CtlVal: BoolCtlVal(true), CtlNum: 1, OperTm: time.Now().Add(time.Second), Check: CheckInterlockCheck}
+					if err := c.Operate(context.Background(), mustParseRef(t, ctlTm), p); err != nil {
+						t.Fatal(err)
+					}
+					time.Sleep(500 * time.Millisecond)
+					cerr := c.Cancel(context.Background(), mustParseRef(t, ctlTm), CancelParams{CtlVal: BoolCtlVal(true), CtlNum: 1, OperTm: p.OperTm})
+					time.Sleep(10 * time.Second)
+					if cancelled, want := cerr == nil, check > 0; cancelled != want || (operated.Load() == 0) != cancelled {
+						t.Errorf("Cancel = %v, OnOperate called %d times", cerr, operated.Load())
+					}
+					_ = mc.Abort(context.Background())
+				})
+			})
+		}
+	}
+}
+
+// A goroutine of the report engine that is held takes no time from the
+// publishers: a healthy one is not counted.
+func TestServerClose_HeldReportEngineHealthySV(t *testing.T) {
+	bad := 0
+	for range 20 {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHookServer(t, "sv/testdata/mu-9-2le.icd", "MUIED")
+			e, err := h.srv.EnableSV(SVOptions{Transport: goose.NewHub().NewPort(goose.MAC{})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = e.SetEnabled(e.ControlBlocks()[0], true)
+			h.srv.EnableReports()
+			synctest.Wait()
+			// a goroutine of the report engine held, as by a ReportBuffer
+			release := make(chan struct{})
+			h.srv.reportEngine.wg.Go(func() { <-release })
+			h.srv.Close()
+			st := h.srv.Stats()
+			if st.PublisherCallsAbandoned != 0 {
+				bad++
+			}
+			close(release)
+			synctest.Wait()
+		})
+	}
+	if bad > 0 {
+		t.Errorf("a healthy SV publisher counted as abandoned in %d of 20 closes", bad)
+	}
 }

@@ -160,6 +160,9 @@ type Server struct {
 	// stopping is set when Shutdown starts: a decision returned later
 	// refuses.
 	stopping atomic.Bool
+	// controlsEnded is set when Close, or the end of Shutdown, begins to
+	// stop the engines: no control operates from then on.
+	controlsEnded atomic.Bool
 }
 
 // servedConn is one connection goroutine of [Server.ListenAndServe].
@@ -1082,14 +1085,19 @@ func parseSGCBStoreKey(itemID string) (subfield string, ok bool) {
 // operate) and waits for them for at most 5 seconds. A task that ignores
 // its context past that is abandoned: Close goes on, the task stays
 // counted, the control's result is discarded and its CommandTermination is
-// not sent. Close may be called from OnExecute and the other background
+// not sent. Once Close has begun, every Select and Operate is refused, of
+// the associations that stay open too, and an operate whose check returns
+// is not carried out: OnOperate and OnExecute are not called for it
+// (since v1.37.0). Close may be called from OnExecute and the other background
 // callbacks: it does not wait for the task it is called on.
 //
 // Close then waits, within the same 5 seconds, for the observer calls
 // queued before it (OnConnect, OnDisconnect, SecurityEvents) and for the
 // log records queued before it to be delivered (since v1.32.0); a lane
 // whose observer does not return is counted in
-// [ServerStats].ObservationsAbandoned.
+// [ServerStats].ObservationsAbandoned. When the 5 seconds have passed
+// before the engines were stopped, Close takes up to 100 ms longer for the
+// engines and observers that nothing holds to end (since v1.37.0).
 //
 // Note: Close does not close the underlying MMS server or any active
 // connections. Use context cancellation to stop [Server.Serve] or
@@ -1104,18 +1112,32 @@ func (s *Server) Close() {
 // bound of Close or Shutdown has passed before they were stopped.
 const closeGrace = 100 * time.Millisecond
 
-// close is Close with the waits bounded by ctx (and closeGrace); it returns ctx's error
-// when it stopped waiting. Each wait that stops waiting for application
+// close is Close with the waits bounded by ctx (and closeGrace); it
+// returns ctx's error when it stopped waiting. Each wait that stops waiting for application
 // code counts it in ServerStats and logs it once at Warn.
 func (s *Server) close(ctx context.Context) error {
+	// From here on no operate or select is taken, and none that a check or
+	// OnOperate still holds goes on.
+	s.controlsEnded.Store(true)
 	n, err := s.bg.stopCounting(ctx)
 	if n > 0 {
 		s.logger.Warn("iec61850: close stopped waiting for background control tasks", "abandoned", n, "error", err)
 	}
 	s.stopControls()
-	// What ended ctx (a control task, a request that still runs) leaves
-	// the others no time: they have closeGrace of their own, so that those
-	// that no application code holds end, uncounted.
+	// Every engine is told to stop before one of them is waited for, so
+	// that the others end while application code holds one. What ended ctx
+	// before (a control task, a request that still runs) left them no time:
+	// they have closeGrace of their own then. So those that no application
+	// code holds end uncounted.
+	if s.reportEngine != nil {
+		s.reportEngine.signalStop()
+	}
+	if s.gooseEngine != nil {
+		s.gooseEngine.cancel()
+	}
+	if s.svEngine != nil {
+		s.svEngine.cancel()
+	}
 	if deadline, ok := ctx.Deadline(); ctx.Err() != nil || ok && time.Until(deadline) < closeGrace {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), closeGrace)
@@ -1199,11 +1221,11 @@ func (s *Server) publishingEngines() []publishingEngine {
 // aborted and ctx's error is returned.
 // ListenAndServe then returns [mms.ErrServerClosed].
 //
-// Shutdown waits at most until ctx ends and at most 5 s in all, and
-// 100 ms more for its engines and observers to end (since
+// Shutdown waits at most until ctx ends and at most 5 s in all (since
 // v1.32.0), also for a ctx without a deadline such as
 // context.Background(): when the 5 s end first, it stops waiting as when
-// ctx ends, and returns [context.DeadlineExceeded].
+// ctx ends, and returns [context.DeadlineExceeded]. It then takes up to
+// 100 ms longer for its engines and observers to end (since v1.37.0).
 //
 // When Shutdown returns nil, every connection goroutine that
 // ListenAndServe started has returned: its [Server.Serve] has released

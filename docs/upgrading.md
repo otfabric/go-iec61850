@@ -53,7 +53,10 @@ migrate. The release notes are in [RELEASE.md](../RELEASE.md).
   further associations are dropped, counted, until one ends). A control
   whose cancelled time activated operate still runs a check refuses a
   further Operate until the check returned. `Close` and `Shutdown` can
-  take 100 ms longer than their bound. GoEna or SvEna set to true is answered
+  take 100 ms longer than their bound. Once `Close` has begun, every
+  Select and Operate is refused, also of associations that stay open.
+  While a cancelled check runs, a Select of an SBO control is still
+  granted, but its Operate is refused. GoEna or SvEna set to true is answered
   temporarily-unavailable while a call of an earlier publisher does not
   return, or 4 earlier publishers are closing.
 - Security-relevant observations have a queue and a goroutine that
