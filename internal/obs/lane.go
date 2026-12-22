@@ -57,11 +57,12 @@ func (s Stats) Add(o Stats) Stats {
 // Lane is a bounded queue of observations of type T and the goroutine
 // that delivers them. The zero value is not usable; use New.
 type Lane[T any] struct {
-	size    int
-	deliver func(T)
-	onPanic func(value any, stack []byte)
-	onExit  func()
-	run     func() // loop, kept as a func value: starting it allocates nothing
+	size      int
+	deliver   func(T)
+	onPanic   func(value any, stack []byte)
+	onExit    func()
+	discarded func(T) // set by OnDiscard
+	run       func()  // loop, kept as a func value: starting it allocates nothing
 
 	mu       sync.Mutex
 	ring     []T // allocated on the first Put
@@ -103,6 +104,11 @@ func New[T any](size int, deliver func(T), onPanic func(any, []byte), onExit fun
 	q.run = func() { oncall.Run(oncall.Lane, &q.self, q.loop) }
 	return q
 }
+
+// OnDiscard makes the lane call f, library code that does not block, for
+// each queued observation it drops because a Close stopped waiting or
+// Abort was called. Call it before the first Put.
+func (q *Lane[T]) OnDiscard(f func(T)) { q.discarded = f }
 
 // Put queues v and reports true, or drops it, counted, and reports false
 // when the lane is full or closed. It never waits for a call.
@@ -374,6 +380,9 @@ func (q *Lane[T]) loop() {
 		q.mu.Unlock()
 		if discard {
 			q.dropped.Add(1)
+			if q.discarded != nil {
+				q.discarded(v)
+			}
 			continue
 		}
 		if q.call(v) {

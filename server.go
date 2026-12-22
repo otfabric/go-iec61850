@@ -118,8 +118,12 @@ type Server struct {
 	maxConns int
 
 	// Counters of Stats.
-	connsRefused   atomic.Uint64
-	connsAbandoned atomic.Uint64
+	connsRefused atomic.Uint64
+	// refusedCloses holds the places of the Closes of refused transports
+	// (closeRefused); refusedClosesRunning counts those that run.
+	refusedCloses        chan struct{}
+	refusedClosesRunning atomic.Int64
+	connsAbandoned       atomic.Uint64
 	// lnCloses are the listener Closes started by Shutdown or
 	// ListenAndServe and not returned yet, one per listener. Guarded by
 	// lnMu.
@@ -486,6 +490,13 @@ type ServerStats struct {
 	// [ServerOptions.MaxConnections] were served.
 	ConnectionsRefused uint64
 
+	// RefusedClosesRunning is the number of connections ListenAndServe
+	// refused whose transport's Close has not returned. They are closed
+	// off the accept loop; with [ServerOptions.MaxConnections] of them
+	// running no further connection is accepted until one returns. Since
+	// v1.37.0.
+	RefusedClosesRunning int
+
 	// CallbacksRecovered counts the calls of application code (hooks,
 	// providers, handlers, metrics) that did not return normally (see
 	// [ServerOptions]).
@@ -523,6 +534,10 @@ type ServerStats struct {
 	// Shutdown stopped waiting for because an observer had not returned
 	// within its bound. Since v1.32.0.
 	ObservationsAbandoned uint64
+
+	// SecurityEventsDropped counts the SecurityEvents among
+	// ObservationsDropped. Since v1.37.0.
+	SecurityEventsDropped uint64
 
 	// ListenerClosesAbandoned counts the Closes of listeners of
 	// ListenAndServe that Shutdown or ListenAndServe stopped waiting for
@@ -587,7 +602,9 @@ type ServerStats struct {
 	// have returned since (their decision was discarded);
 	// AuthorizerNotCalled the operations refused without calling the
 	// Authorizer because an abandoned call for their association still
-	// ran. Since v1.37.0.
+	// ran, or as many abandoned calls as their source
+	// (MMS.MaxAssociationsPerSource) or the server
+	// ([ServerOptions.MaxConnections]) may hold. Since v1.37.0.
 	AuthorizerAbandoned        uint64
 	AuthorizerAbandonedRunning int
 	AuthorizerLate             uint64
@@ -610,6 +627,8 @@ func (s *Server) Stats() ServerStats {
 		LogRecordsDropped:          s.logStats().Dropped,
 		ObservationsDropped:        ost.Dropped,
 		ObservationsAbandoned:      ost.Abandoned + flushAbandoned,
+		SecurityEventsDropped:      s.observers.securityDropped.Load(),
+		RefusedClosesRunning:       int(s.refusedClosesRunning.Load()),
 
 		ListenerClosesAbandoned:        s.lnClosesAbandoned.Load(),
 		ListenerClosesAbandonedRunning: int(s.lnClosesRunning.Load()),
@@ -766,6 +785,10 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 	if mmsOpts.MaxAssociations == 0 {
 		mmsOpts.MaxAssociations = maxConns
 	}
+	sec.maxPending, sec.maxPendingSource = maxConns, mmsOpts.MaxAssociationsPerSource
+	if sec.maxPendingSource <= 0 {
+		sec.maxPendingSource = max(1, min(defaultPendingPerSource, maxConns-1))
+	}
 
 	mmsSrv := mms.NewServer(mmsOpts)
 
@@ -793,6 +816,7 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 		reportBufferStage:  opts.ReportBufferStage,
 		minIntgPd:          minIntgPdMillis(opts.MinIntegrityPeriod),
 		maxConns:           maxConns,
+		refusedCloses:      make(chan struct{}, maxConns),
 		cb:                 cb,
 		sec:                sec,
 	}
@@ -802,6 +826,7 @@ func NewServer(model *servermodel.Model, opts ServerOptions) (*Server, error) {
 		// association served by the MMS server directly) have a lane of
 		// the server.
 		sec.fallback = s.newObserverLane()
+		sec.fallback.fallback = true
 		sec.fallback.end()
 	}
 
@@ -1410,6 +1435,11 @@ func (s *Server) Serve(ctx context.Context, conn mms.Transport) (err error) {
 	if s.onConnect != nil {
 		lane.put(observation{kind: observeConnect, conn: ev})
 	}
+	if s.sec.active() {
+		if src := sourceOf(ev.RemoteAddr); src.IsValid() {
+			ctx = context.WithValue(ctx, peerSourceKey{}, src)
+		}
+	}
 	// The gate orders reports after the response to the request that
 	// triggered them (see respGate).
 	gate := newRespGate()
@@ -1523,12 +1553,12 @@ func (s *Server) listenAndServeWithHooks(ctx context.Context, ln mms.TransportLi
 		s.lnMu.Lock()
 		if s.shutdown {
 			s.lnMu.Unlock()
-			_ = transport.Close()
+			s.closeRefused(ctx, down, transport)
 			return mms.ErrServerClosed
 		}
 		if len(s.conns) >= s.maxConns {
 			s.lnMu.Unlock()
-			_ = transport.Close()
+			s.closeRefused(ctx, down, transport)
 			if s.connsRefused.Add(1) == 1 {
 				s.logger.Warn("iec61850: connection refused: MaxConnections served", "max", s.maxConns)
 			} else {
@@ -1564,6 +1594,40 @@ func (s *Server) listenAndServeWithHooks(ctx context.Context, ln mms.TransportLi
 			}
 		})
 	}
+}
+
+// closeRefused closes a transport that ListenAndServe does not serve, on
+// a goroutine of its own, so that a Close that does not return holds
+// neither the accept loop nor Shutdown. At most MaxConnections of them
+// run: with that many, closeRefused waits until one returns, or until
+// ListenAndServe is to return (one more then runs).
+func (s *Server) closeRefused(ctx context.Context, down <-chan struct{}, t mms.Transport) {
+	placed := true
+	select {
+	case s.refusedCloses <- struct{}{}:
+	default:
+		s.logger.Warn("iec61850: accepting no connection: the Close of MaxConnections refused ones has not returned", "max", s.maxConns)
+		select {
+		case s.refusedCloses <- struct{}{}:
+		case <-ctx.Done():
+			placed = false
+		case <-down:
+			placed = false
+		}
+	}
+	s.refusedClosesRunning.Add(1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				_ = s.cb.recovered("Transport.Close", r)
+			}
+			s.refusedClosesRunning.Add(-1)
+			if placed {
+				<-s.refusedCloses
+			}
+		}()
+		_ = t.Close()
+	}()
 }
 
 // waitConnsOf waits for the connection goroutines of one ListenAndServe

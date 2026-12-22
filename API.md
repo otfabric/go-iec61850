@@ -1554,6 +1554,9 @@ type ServerStats struct {
     // while an abandoned call of their association ran (NotCalled).
     AuthorizerAbandoned, AuthorizerLate, AuthorizerNotCalled uint64
     AuthorizerAbandonedRunning int
+    // Since v1.37.0:
+    SecurityEventsDropped uint64 // of ObservationsDropped, the SecurityEvents calls
+    RefusedClosesRunning  int    // refused connections whose Close has not returned
 }
 ```
 
@@ -2557,7 +2560,8 @@ subscriptions, also of other subscribers sharing a transport through an
   waits for those queued before it (within its bound; counted in
   `DecodeErrorsAbandoned` when the bound ends first).
 - The GOOSE `Handler` runs on the subscription's goroutine behind its
-  event queue (`QueueSize`). A full queue drops the event, counts it in
+  event queue (`QueueSize`, and 32 places more that `EventMessage` never
+  takes, since v1.37.0). A full queue drops the event, counts it in
   `Supervision.DroppedEvents`, and the next event of the stream that is
   queued says how many in `Event.LostBefore`. A GOOSE message carries the
   whole data set, so the next `EventMessage` restores the publisher's

@@ -5,6 +5,7 @@ package iec61850
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"runtime"
 	"strings"
 	"sync"
@@ -276,7 +277,7 @@ func TestAuthorizer_TimeoutReasons(t *testing.T) {
 	}
 	sec := &serverSecurity{timeout: time.Second}
 	c := &decisionCall{done: make(chan struct{}), returned: true}
-	if err := sec.abandon(context.Background(), AuthorizationRequest{}, c); err != nil || c.abandoned || sec.abandoned.Load() != 0 {
+	if err := sec.abandon(context.Background(), AuthorizationRequest{}, netip.Prefix{}, c); err != nil || c.abandoned || sec.abandoned.Load() != 0 {
 		t.Errorf("abandon of a returned call = %v, abandoned %v, counted %d", err, c.abandoned, sec.abandoned.Load())
 	}
 }

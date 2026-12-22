@@ -119,6 +119,11 @@ type svcbRuntime struct {
 	def    servermodel.SvCBDef
 	prefix string
 
+	// current is the running publisher, closing are those stopped before
+	// it; both under mu.
+	current closingPublisher
+	closing closingPublishers
+
 	mu      sync.Mutex
 	members []*servermodel.MemberNode
 	layout  sv.Layout
@@ -384,6 +389,18 @@ func (rt *svcbRuntime) enable(on bool, src sv.MAC) (svID string, leaves int, cha
 		if rt.stop != nil {
 			rt.stop()
 			rt.stop = nil
+			// Run makes the Transport's and the Source's calls itself: one
+			// that does not return keeps Run from closing the publisher,
+			// so it is closed here too, bounded, and the call counted.
+			old, pub, ran := rt.current, rt.pub, rt.current.closed
+			closed := make(chan struct{})
+			old.closed = closed
+			rt.e.wg.Go(func() {
+				defer close(closed)
+				_ = rt.e.retire(rt.e.closeCtx, rt.prefix, pub)
+				<-ran
+			})
+			rt.closing = append(rt.closing, old)
 		}
 		rt.pub = nil
 		rt.e.s.store.Set(rt.key("SvEna"), mms.NewBoolean(false))
@@ -393,6 +410,10 @@ func (rt *svcbRuntime) enable(on bool, src sv.MAC) (svID string, leaves int, cha
 		return "", 0, false, nil
 	}
 	if rt.members == nil {
+		return "", 0, false, &mms.DataAccessError{Code: mms.DataAccessErrorTemporarilyUnavailable}
+	}
+	if !rt.closing.admit(&rt.e.abandoned) {
+		// Application code still holds an earlier publisher.
 		return "", 0, false, &mms.DataAccessError{Code: mms.DataAccessErrorTemporarilyUnavailable}
 	}
 	if err := rt.e.ctx.Err(); err != nil {
@@ -447,7 +468,13 @@ func (rt *svcbRuntime) enable(on bool, src sv.MAC) (svID string, leaves int, cha
 	ctx, cancel := context.WithCancel(rt.e.ctx)
 	rt.pub, rt.stop = pub, cancel
 	rt.e.s.store.Set(rt.key("SvEna"), mms.NewBoolean(true))
+	closed := make(chan struct{})
+	rt.current = closingPublisher{key: pub, closed: closed, held: func() bool {
+		st := pub.State()
+		return st.SendAbandonedRunning > 0 || st.ClockAbandonedRunning > 0 || pub.ObservationStats().AbandonedRunning > 0
+	}}
 	rt.e.wg.Go(func() {
+		defer close(closed)
 		// The configuration's Clock or Transport may end the goroutine
 		// (runtime.Goexit): the publisher is closed by a deferred call.
 		returned := false

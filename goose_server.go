@@ -114,6 +114,11 @@ type gocbRuntime struct {
 	def    servermodel.GoCBDef
 	prefix string // store key prefix "LD/LLN0$GO$name"
 
+	// current is the running publisher, closing are those stopped before
+	// it; both under mu.
+	current closingPublisher
+	closing closingPublishers
+
 	// pubMu orders the states notify publishes: it is held from reading
 	// the dataset values until their frame has been sent, without mu.
 	pubMu sync.Mutex
@@ -393,12 +398,17 @@ func (rt *gocbRuntime) enable(on bool, src goose.MAC) (members int, changed bool
 		if rt.stop != nil {
 			rt.stop()
 			rt.stop = nil
+			rt.closing = append(rt.closing, rt.current)
 		}
 		rt.pub = nil
 		rt.e.s.store.Set(rt.key("GoEna"), mms.NewBoolean(false))
 		return 0, true, nil
 	}
 	if rt.boolean("NdsCom") || rt.members == nil {
+		return 0, false, &mms.DataAccessError{Code: mms.DataAccessErrorTemporarilyUnavailable}
+	}
+	if !rt.closing.admit(&rt.e.abandoned) {
+		// Application code still holds an earlier publisher.
 		return 0, false, &mms.DataAccessError{Code: mms.DataAccessErrorTemporarilyUnavailable}
 	}
 	if err := rt.e.ctx.Err(); err != nil {
@@ -447,7 +457,13 @@ func (rt *gocbRuntime) enable(on bool, src goose.MAC) (members int, changed bool
 	ctx, cancel := context.WithCancel(rt.e.ctx)
 	rt.pub, rt.stop, rt.last = pub, cancel, cfg.Values
 	rt.e.s.store.Set(rt.key("GoEna"), mms.NewBoolean(true))
+	closed := make(chan struct{})
+	rt.current = closingPublisher{key: pub, closed: closed, held: func() bool {
+		st := pub.State()
+		return st.SendAbandonedRunning > 0 || st.ClockAbandonedRunning > 0 || pub.ObservationStats().AbandonedRunning > 0
+	}}
 	rt.e.wg.Go(func() {
+		defer close(closed)
 		// The publisher is closed by a deferred call, within closeCtx,
 		// also should Run end the goroutine (runtime.Goexit).
 		returned := false

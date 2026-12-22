@@ -175,6 +175,10 @@ type Supervision struct {
 	// Counters.
 	Messages, StateChanges, Duplicates, OutOfOrder, StNumGaps, SqNumGaps,
 	Restarts, Timeouts, Invalid, DroppedEvents uint64
+
+	// DroppedAnomalies counts the events of a kind other than
+	// [EventMessage] among DroppedEvents. Since v1.37.0.
+	DroppedAnomalies uint64
 }
 
 // Event is delivered to a subscription's handler or channel.
@@ -264,7 +268,11 @@ type SubscriptionConfig struct {
 	// goroutine never waits for it: when it is full, the event is
 	// dropped, counted in Supervision.DroppedEvents, reported to
 	// Metrics.Event and logged, and the next event of the stream that is
-	// queued carries the number dropped in Event.LostBefore.
+	// queued carries the number dropped in Event.LostBefore. Beyond
+	// QueueSize the queue has 32 places that EventMessage never takes
+	// (since v1.37.0): messages that nobody reads leave room for the
+	// events that report an anomaly, whose losses
+	// Supervision.DroppedAnomalies counts.
 	QueueSize int
 
 	// MaxStreams bounds the streams the subscription supervises; zero
@@ -547,7 +555,7 @@ func (s *Subscriber) Subscribe(cfg SubscriptionConfig) (*Subscription, error) {
 		s:       s,
 		cfg:     cfg,
 		streams: map[StreamKey]*stream{},
-		events:  make(chan Event, cfg.QueueSize),
+		events:  make(chan Event, cfg.QueueSize+anomalyReserve),
 		done:    make(chan struct{}),
 	}
 	s.mu.Lock()
@@ -998,6 +1006,10 @@ func (e eventObservation) report(s *Subscriber) {
 	}
 }
 
+// anomalyReserve is the number of places of a subscription's event queue,
+// beyond SubscriptionConfig.QueueSize, that EventMessage never takes.
+const anomalyReserve = 32
+
 // emit queues an event; the caller holds sub.mu.
 func (sub *Subscription) emit(st *stream, ev Event, o *observations) {
 	if sub.closed {
@@ -1005,12 +1017,21 @@ func (sub *Subscription) emit(st *stream, ev Event, o *observations) {
 	}
 	ev.State = st.sup
 	ev.LostBefore = st.lost
-	select {
-	case sub.events <- ev:
+	// Only emit sends on the channel, under sub.mu: the room seen here
+	// can only grow before the send.
+	room := cap(sub.events) - len(sub.events)
+	if ev.Kind == EventMessage {
+		room -= anomalyReserve
+	}
+	if room > 0 {
+		sub.events <- ev
 		st.lost = 0
 		o.event(eventObservation{gocbRef: st.sup.Stream.GocbRef, kind: ev.Kind})
-	default:
+	} else {
 		st.sup.DroppedEvents++
+		if ev.Kind != EventMessage {
+			st.sup.DroppedAnomalies++
+		}
 		st.lost++
 		o.event(eventObservation{gocbRef: st.sup.Stream.GocbRef, kind: ev.Kind, dropped: true})
 	}

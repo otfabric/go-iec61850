@@ -755,6 +755,8 @@ type Metrics interface {
 
 Metrics receives counters from publishers and subscribers. Embed [NopMetrics](#type-nopmetrics) to implement only the hooks you need.
 
+The calls that report an anomaly, FrameDropped (except "filtered") and Event of a kind other than EventMessage, have a queue of the same size and a goroutine of their own (since v1.37.0): frames as usual, and a method that does not return for them, neither take their place nor hold them back. An implementation is therefore called from two goroutines.
+
 The methods are never called on the goroutine that sends or receives frames, nor on a supervision timer: each call is queued, in order, for a goroutine of the publisher or subscriber that makes the calls one at a time (see [ObservationStats](#type-observationstats)). A queued call holds no lock of the library, so a method may call any method of the publisher or subscriber. A call that arrives while the queue holds DefaultObservationQueue calls (or the configured ObservationQueue) is dropped and counted in ObservationStats.Dropped; the library's own counters ([Subscriber.Counters](#func-subscriber-counters), [PublisherState](#type-publisherstate)) count every frame. Before v1.32.0 the methods were called on the sending and receiving goroutines.
 
 ### type NopMetrics
@@ -830,12 +832,21 @@ type ObservationStats struct {
 	// Abandoned is the number of closes that stopped waiting for the
 	// observations because their bound ended first.
 	Abandoned uint64
+
+	// SecurityDropped is the number of Metrics calls that report an
+	// anomaly (see [Metrics]) among Dropped. Since v1.37.0.
+	SecurityDropped uint64
+
+	// AbandonedRunning is the number of Metrics calls and log handler
+	// calls that a close stopped waiting for and that have not returned
+	// yet. Since v1.37.0.
+	AbandonedRunning int
 }
 ```
 
 ObservationStats counts the observations of a publisher or subscriber: its [Metrics](#type-metrics) calls and the records of its Logger.
 
-Both are delivered off the sending and receiving goroutines, each in order on a goroutine of its own that is started when an observation is queued and ends when none is left: the Metrics calls through a queue of ObservationQueue calls, the log records through a queue of 256. The two are not ordered with respect to each other. The Logger's handler (Enabled, Handle, WithAttrs, WithGroup) runs only on the delivering goroutine: a record is queued unless the handler declined its level when last asked, less than a second ago (so a level enabled later is seen within a second), and its values are formatted when it is delivered. Close stops the deliveries: it waits for the observations queued before it within its bound, and later ones are dropped.
+All are delivered off the sending and receiving goroutines, in three queues, each in order on a goroutine of its own that is started when an observation is queued and ends when none is left: the Metrics calls through a queue of ObservationQueue calls, those that report an anomaly (see [Metrics](#type-metrics)) through another of that size, and the log records through a queue of 256. The three are not ordered with respect to each other. The Logger's handler (Enabled, Handle, WithAttrs, WithGroup) runs only on the delivering goroutine: a record is queued unless the handler declined its level when last asked, less than a second ago (so a level enabled later is seen within a second), and its values are formatted when it is delivered. Close stops the deliveries: it waits for the observations queued before it within its bound, and later ones are dropped.
 
 ### type PDU
 
@@ -1593,7 +1604,11 @@ type SubscriptionConfig struct {
 	// goroutine never waits for it: when it is full, the event is
 	// dropped, counted in Supervision.DroppedEvents, reported to
 	// Metrics.Event and logged, and the next event of the stream that is
-	// queued carries the number dropped in Event.LostBefore.
+	// queued carries the number dropped in Event.LostBefore. Beyond
+	// QueueSize the queue has 32 places that EventMessage never takes
+	// (since v1.37.0): messages that nobody reads leave room for the
+	// events that report an anomaly, whose losses
+	// Supervision.DroppedAnomalies counts.
 	QueueSize int
 
 	// MaxStreams bounds the streams the subscription supervises; zero
@@ -1674,6 +1689,10 @@ type Supervision struct {
 	// Counters.
 	Messages, StateChanges, Duplicates, OutOfOrder, StNumGaps, SqNumGaps,
 	Restarts, Timeouts, Invalid, DroppedEvents uint64
+
+	// DroppedAnomalies counts the events of a kind other than
+	// [EventMessage] among DroppedEvents. Since v1.37.0.
+	DroppedAnomalies uint64
 }
 ```
 

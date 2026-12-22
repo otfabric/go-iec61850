@@ -102,6 +102,7 @@ type abandonCounts struct {
 	mu   sync.Mutex
 	held map[any]func() (total uint64, running int)
 	seen map[any]uint64 // the total of each publisher at its last record
+	gone uint64         // the totals of the publishers forgotten
 }
 
 // record keeps counts, the counts of the publisher key, when it counted
@@ -126,10 +127,68 @@ func (a *abandonCounts) record(key any, counts func() (uint64, int)) (added uint
 	return 0
 }
 
+// forget folds the counts of the publisher key into the total: it is
+// closed, no call of it runs, and it is not recorded again.
+func (a *abandonCounts) forget(key any) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f := a.held[key]
+	if f == nil {
+		return
+	}
+	t, _ := f()
+	a.gone += t
+	delete(a.held, key)
+	delete(a.seen, key)
+}
+
+// maxClosingPublishers is how many publishers of a control block, stopped
+// by GoEna or SvEna set to false, may still be closing when it is enabled
+// again.
+const maxClosingPublishers = 4
+
+// closingPublisher is a publisher stopped by GoEna or SvEna set to false.
+type closingPublisher struct {
+	key    any           // the publisher
+	closed chan struct{} // closed when its goroutine has closed it
+	held   func() bool   // whether a call of application code of it runs, abandoned
+}
+
+// closingPublishers are the publishers of one control block that were
+// stopped and may still run a call of application code (Transport.Send,
+// an SV Source, the Clock, Metrics). A control block that is enabled again
+// starts a new publisher, whose calls would be held as well, so a client
+// that toggles GoEna or SvEna must not add one each time.
+type closingPublishers []closingPublisher
+
+// admit forgets the publishers that ended and reports whether a new one
+// may start: no abandoned call of an earlier one runs, and fewer than
+// maxClosingPublishers are closing.
+func (c *closingPublishers) admit(a *abandonCounts) bool {
+	kept, ok := (*c)[:0], true
+	for _, p := range *c {
+		held := p.held()
+		select {
+		case <-p.closed:
+			if !held {
+				a.forget(p.key)
+				continue
+			}
+		default:
+		}
+		ok = ok && !held
+		kept = append(kept, p)
+	}
+	clear((*c)[len(kept):])
+	*c = kept
+	return ok && len(kept) < maxClosingPublishers
+}
+
 // counts returns the sums.
 func (a *abandonCounts) counts() (total uint64, running int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	total = a.gone
 	for _, f := range a.held {
 		t, r := f()
 		total += t

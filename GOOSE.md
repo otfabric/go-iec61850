@@ -345,8 +345,9 @@ sub, _ := goose.NewSubscriber(rx, goose.SubscriberConfig{})
   `ReplayResetAfter` or the publisher continues from a persisted
   `NextSPDUNumber` (`InitialSPDUNumber`). Refusals are counted in
   `Transport.Stats` and reported to `Config.OnReject` and the `Logger`,
-  which run on an observer goroutine through a bounded queue
-  (`Stats.EventsDropped`), never on the receive goroutine. A
+  which run on a goroutine each behind a bounded queue of their own
+  (`Stats.RejectionsDropped`, `Stats.LogRecordsDropped`), never on the
+  receive goroutine. A
   `KeyProvider` other than `KeyRing` is not called on the receive
   goroutine either: the transport verifies with the keys it holds, looks
   up an unknown key ID on a resolver goroutine (that SPDU is refused;
@@ -504,7 +505,10 @@ library's `ErrInvalidArgument` and `ErrProtocol`.
 Publisher and subscriber configs take a `*slog.Logger` (silent when nil)
 and a `goose.Metrics`, both delivered through bounded queues off the
 sending and receiving goroutines (`ObservationQueue`, default 1024
-calls; 256 log records):
+calls; 256 log records). The calls that report an anomaly
+(`FrameDropped` except `filtered`, `Event` except `EventMessage`) have a
+queue of the same size and a goroutine of their own, so a `Metrics` is
+called from two goroutines (since v1.37.0):
 
 ```go
 type Metrics interface {

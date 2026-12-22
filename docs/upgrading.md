@@ -45,6 +45,19 @@ migrate. The release notes are in [RELEASE.md](../RELEASE.md).
   A stream of which only such frames arrive times out
   (`EventTimeout`); after that, a lower stNum, or a lower sqNum of the
   same stNum, is a restart whatever its `T`.
+- What a callback that does not return can hold is bounded across
+  associations: abandoned `Authorizer` calls (`MaxConnections`, and
+  `MMS.MaxAssociationsPerSource` of one source; beyond it operations are
+  refused without a call), and the observer lanes of ended associations
+  (`MaxConnections`; beyond it the observations of new associations are
+  dropped, counted). GoEna or SvEna set to true is answered
+  temporarily-unavailable while a call of an earlier publisher does not
+  return, or 4 earlier publishers are closing.
+- Security-relevant observations have a queue and a goroutine that
+  ordinary ones do not share: the GOOSE and SV `Metrics` calls that report
+  an anomaly, and `rsession`'s `OnReject` (apart from its `Logger`). A
+  `Metrics`, and an `OnReject` with a `slog.Handler`, can therefore be
+  called from two goroutines at once: guard the state they share.
 
 **Who notices.** Servers whose `Authorizer` takes longer than 5 s, or
 waits for something that may not come: those operations are now refused

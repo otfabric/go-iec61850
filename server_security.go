@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"runtime"
 	"strings"
 	"sync"
@@ -416,9 +417,17 @@ type serverSecurity struct {
 	timeout time.Duration
 	// pending are the abandoned calls still running, by association:
 	// that association's operations are refused without a call while one
-	// runs.
-	pendingMu sync.Mutex
-	pending   map[*mms.ServerConn]*decisionCall
+	// runs. They outlive their association, so they are also bounded
+	// together, by maxPending, and per source of the association, by
+	// maxPendingSource: at either bound an operation is refused without a
+	// call. pendingAll counts them, those without an association
+	// included.
+	pendingMu        sync.Mutex
+	pending          map[*mms.ServerConn]*decisionCall
+	pendingAll       int
+	pendingBySource  map[netip.Prefix]int
+	maxPending       int
+	maxPendingSource int
 	// The counts of ServerStats.Authorizer*.
 	abandoned        atomic.Uint64
 	abandonedRunning atomic.Int64
@@ -447,7 +456,7 @@ type decisionTimeoutError struct {
 
 func (e *decisionTimeoutError) Error() string {
 	if e.notCalled {
-		return fmt.Sprintf("iec61850: the authorizer was not called: a call of it for this association that did not return within %v still runs", e.bound)
+		return fmt.Sprintf("iec61850: the authorizer was not called: calls of it that did not return within %v still run (one for this association, or as many as its source or the server may hold)", e.bound)
 	}
 	return fmt.Sprintf("iec61850: the authorizer did not return within %v", e.bound)
 }
@@ -496,14 +505,16 @@ func (sec *serverSecurity) decide(ctx context.Context, req AuthorizationRequest)
 // call asks the Authorizer about req on a goroutine of its own and waits
 // for it until ctx ends or the timeout has passed. A call that has not
 // returned then is abandoned: counted until it returns, recorded for its
-// association so that the
-// association's next operations are refused without calling it again,
-// and its decision discarded when it comes. The reason is then an error
+// association so that the association's next operations are refused
+// without calling it again, and its decision discarded when it comes. It
+// keeps its place in the server's bound of such calls (and its source's
+// share) until it returns, also after its association ended. The reason is then an error
 // matching ErrDecisionTimedOut at the bound, ErrDecisionEnded when ctx
 // ended first. A panic refuses; an Authorizer that calls runtime.Goexit
 // ends the calling goroutine, as when it ran there.
 func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) error {
-	if sec.pendingFor(req.Conn) {
+	src, _ := ctx.Value(peerSourceKey{}).(netip.Prefix)
+	if sec.pendingFor(req.Conn, src) {
 		sec.notCalled.Add(1)
 		return &decisionTimeoutError{bound: sec.timeout, notCalled: true}
 	}
@@ -524,7 +535,7 @@ func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) e
 				}
 				sec.late.Add(1)
 				sec.abandonedRunning.Add(-1)
-				sec.clearPending(req.Conn, c)
+				sec.clearPending(req.Conn, src, c)
 			}
 			close(c.done)
 		}()
@@ -534,7 +545,7 @@ func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) e
 	select {
 	case <-c.done:
 	case <-dctx.Done():
-		if err := sec.abandon(dctx, req, c); err != nil {
+		if err := sec.abandon(dctx, req, src, c); err != nil {
 			return err
 		}
 		// It returned as the bound came: abandon saw c.returned under
@@ -549,7 +560,7 @@ func (sec *serverSecurity) call(ctx context.Context, req AuthorizationRequest) e
 
 // abandon records c as abandoned and returns the reason of the refusal,
 // or returns nil when c has returned meanwhile.
-func (sec *serverSecurity) abandon(dctx context.Context, req AuthorizationRequest, c *decisionCall) error {
+func (sec *serverSecurity) abandon(dctx context.Context, req AuthorizationRequest, src netip.Prefix, c *decisionCall) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.returned {
@@ -558,7 +569,7 @@ func (sec *serverSecurity) abandon(dctx context.Context, req AuthorizationReques
 	c.abandoned = true
 	sec.abandoned.Add(1)
 	sec.abandonedRunning.Add(1)
-	sec.setPending(req.Conn, c)
+	sec.setPending(req.Conn, src, c)
 	var reason error
 	// A deadline is this bound or go-mms's (MMS.AuthorizeTimeout), whichever
 	// came first; otherwise ctx ended with its association or the server.
@@ -582,38 +593,74 @@ func (sec *serverSecurity) guarded(ctx context.Context, req AuthorizationRequest
 	return sec.authorize(ctx, req)
 }
 
-// pendingFor reports whether an abandoned call for the association sc
-// still runs.
-func (sec *serverSecurity) pendingFor(sc *mms.ServerConn) bool {
-	if sc == nil {
-		return false
-	}
+// pendingFor reports whether the Authorizer must not be called for the
+// association sc from src: an abandoned call for sc still runs, or as
+// many abandoned calls as src or the server may hold do.
+func (sec *serverSecurity) pendingFor(sc *mms.ServerConn, src netip.Prefix) bool {
 	sec.pendingMu.Lock()
 	defer sec.pendingMu.Unlock()
-	return sec.pending[sc] != nil
+	return sec.pendingAll >= sec.maxPending ||
+		(sc != nil && sec.pending[sc] != nil) ||
+		(src.IsValid() && sec.pendingBySource[src] >= sec.maxPendingSource)
 }
 
-func (sec *serverSecurity) setPending(sc *mms.ServerConn, c *decisionCall) {
+func (sec *serverSecurity) setPending(sc *mms.ServerConn, src netip.Prefix, c *decisionCall) {
+	sec.pendingMu.Lock()
+	defer sec.pendingMu.Unlock()
+	sec.pendingAll++
+	if src.IsValid() {
+		if sec.pendingBySource == nil {
+			sec.pendingBySource = make(map[netip.Prefix]int)
+		}
+		sec.pendingBySource[src]++
+	}
 	if sc == nil {
 		return
 	}
-	sec.pendingMu.Lock()
-	defer sec.pendingMu.Unlock()
 	if sec.pending == nil {
 		sec.pending = make(map[*mms.ServerConn]*decisionCall)
 	}
 	sec.pending[sc] = c
 }
 
-func (sec *serverSecurity) clearPending(sc *mms.ServerConn, c *decisionCall) {
-	if sc == nil {
-		return
-	}
+func (sec *serverSecurity) clearPending(sc *mms.ServerConn, src netip.Prefix, c *decisionCall) {
 	sec.pendingMu.Lock()
 	defer sec.pendingMu.Unlock()
-	if sec.pending[sc] == c {
+	sec.pendingAll--
+	if src.IsValid() {
+		if sec.pendingBySource[src]--; sec.pendingBySource[src] == 0 {
+			delete(sec.pendingBySource, src)
+		}
+	}
+	if sc != nil && sec.pending[sc] == c {
 		delete(sec.pending, sc)
 	}
+}
+
+// defaultPendingPerSource is the share of one source of the abandoned
+// Authorizer calls when MMS.MaxAssociationsPerSource is zero: go-mms's
+// default of that option.
+const defaultPendingPerSource = 8
+
+// peerSourceKey is the context key of the source (a netip.Prefix) of an
+// association's peer, set by [Server.Serve] when an Authorizer is set.
+type peerSourceKey struct{}
+
+// sourceOf is the source of the peer at the address remote, grouped as
+// go-mms groups it for MaxAssociationsPerSource: an IPv4 address or an
+// IPv6 /64. It is not valid when remote is not an IP address and port.
+func sourceOf(remote string) netip.Prefix {
+	ap, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return netip.Prefix{}
+	}
+	a := ap.Addr().Unmap().WithZone("")
+	bits := 32
+	if a.Is6() {
+		bits = 64
+	}
+	p, _ := a.Prefix(bits) // cannot fail: bits is within the address
+	return p
 }
 
 // observe reports e, keyed by the association of ctx, to the observer:
