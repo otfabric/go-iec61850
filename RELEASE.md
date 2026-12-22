@@ -5,7 +5,7 @@
 **Date:** 2026-12-22
 **Previous release:** v1.37.0
 
-Built on go-mms v1.28.0 (was v1.27.0). One source no longer takes every place of `ServerOptions.MaxConnections`, also when that is small. No exported identifier is added, removed or changed. Minor: see Breaking and [docs/upgrading.md](docs/upgrading.md#v1380-one-source-holds-a-share-of-maxconnections).
+Built on go-mms v1.28.1 (was v1.27.0). One source no longer takes every place of `ServerOptions.MaxConnections`, also when that is small. No exported identifier is added, removed or changed. Minor: see Breaking and [docs/upgrading.md](docs/upgrading.md#v1380-one-source-holds-a-share-of-maxconnections).
 
 ### Breaking
 
@@ -15,6 +15,7 @@ Built on go-mms v1.28.0 (was v1.27.0). One source no longer takes every place of
 ### Fixed
 
 - One source could keep every other client out of a server with a small `MaxConnections`. `TestListenAndServe_SilentSourceLeavesPlaces`, `TestListenAndServe_ReconnectingSourceTakesNoPlace`, `TestListenAndServe_SourcePlacesGivenBack`.
+- `Dial` could return an error that did not match `context.Canceled` or `context.DeadlineExceeded` when its context ended while it waited for the association response (go-mms v1.28.1; since v1.37.0). `TestLifecycle_DialCancelDuringHandshake`.
 - A custom `Transport` whose `RemoteAddr` panicked ended the process. The panic is now recovered and counted in `CallbacksRecovered`, and the connection has no remote address. `TestListenAndServe_RemoteAddrIsolated`.
 
 ### Docs
