@@ -1,5 +1,22 @@
 # go-iec61850 Releases
 
+## v1.38.1
+
+**Date:** 2026-12-24
+**Previous release:** v1.38.0
+
+A patch release: building a server model from an SCL file with setting groups gives the same warnings in the same order every time. No exported identifier and no dependency changes.
+
+### Fixed
+
+- **Setting groups are reported in order.** The initial values of setting groups (`Val sGroup`) were visited in map order, so `Model.Warnings` could come out in a different order on each build of the same file, and an error about a value named a random group of those at fault. They are now visited in ascending group order. The values a server answers were not affected. `FuzzFromSCL` found it; its three inputs are in the corpus.
+
+### Tests
+
+- Three tests of the server and the GOOSE publisher read a counter before the goroutine that counts had run, and now wait for it.
+
+---
+
 ## v1.38.0
 
 **Date:** 2026-12-22
