@@ -204,7 +204,7 @@ AppendSPDU appends the wire encoding of s, secured with key (nil for unsecured),
 	{ type(1) simulation(1) APPID(2) APDULength(2) APDU }...
 	85 len MAC                     when secured
 
-The session header length counts the octets after it to the end of the security information; the SPDU length counts the octets after it to the end of the SPDU. The MAC covers everything before its tag.
+The session header length counts the octets after it to the end of the security information; the SPDU length counts the octets after it to the end of the SPDU. The APDU length counts the APDU, and its own two octets too with s.InclusiveAPDULength. The MAC covers everything before its tag.
 
 ### func Encode
 
@@ -313,6 +313,13 @@ type Config struct {
 	// Version is the session protocol version sent, 1 or 2; 0 means 2.
 	// Both are received.
 	Version uint16
+
+	// InclusiveAPDULength sends an APDU length that counts its own two
+	// octets besides the APDU; the default is the length of the APDU
+	// alone. Both forms are received. Receivers differ: libiec61850
+	// 1.6.3 takes the inclusive form only, libiec61850 up to 1.6.2 the
+	// default form only, and dscsystems/go-iec61850 both.
+	InclusiveAPDULength bool
 
 	// InitialSPDUNumber is the number of the first SPDU sent. A
 	// publisher that restarts can continue from a persisted
@@ -665,6 +672,13 @@ type SPDU struct {
 
 	// Payloads are the APDUs carried.
 	Payloads []Payload
+
+	// InclusiveAPDULength says that the APDU length of every payload
+	// element counts its own two octets besides the APDU. Encode writes
+	// that form when it is set and the length of the APDU alone
+	// otherwise; Decode reads both and reports the one it found. See
+	// [Config.InclusiveAPDULength].
+	InclusiveAPDULength bool
 
 	// Length is the SPDU length field as decoded. It is not checked:
 	// implementations disagree on what it counts (docs/adr/0001).

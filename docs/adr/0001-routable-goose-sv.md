@@ -94,9 +94,16 @@ received. Where the references differ:
 - **SPDU length.** libiec61850 writes 20 plus the payload length; this
   package writes the octets that follow the field and does not check the
   received value (no reference checks it).
-- **APDU length.** The length of the APDU (Wireshark, dscsystems).
-  libiec61850 writes two more; the decoder accepts that on the last element
-  only, where it is unambiguous.
+- **APDU length.** Either the length of the APDU alone, or that plus the two
+  octets of the length field (the inclusive form). Wireshark reads the
+  first. libiec61850 always wrote the second, read the first up to 1.6.2 and
+  only the second since 1.6.3; dscsystems writes the second since 0.12.0 and
+  reads both. This package reads both, one form throughout an SPDU: the
+  inclusive form when the other does not fill the payload exactly and it
+  does. It writes the first by default, because receivers built on
+  libiec61850 up to 1.6.2 take no other, and the second with
+  `Config.InclusiveAPDULength`. (Up to v1.38 the inclusive form was read on
+  the last element only.) 90-5 itself was not available to settle it.
 - **Payload types.** `0x81`/`0x82` are common to all three; the tunnelled
   and management types differ between them and are out of scope.
 
@@ -199,17 +206,17 @@ option that verifies them, both with the `rsession.KeyProvider`.
   binding of R-GOOSE addresses (`IP`, `IP-SUBNET` in `GSE/Address`): the
   caller passes the address.
 - Interop with libiec61850 beyond what its `RSession` does at the pinned
-  revision: it writes an APDU length its own decoder refuses (the
-  iec61850-interop libiec61850 → libiec61850 pair is a known failure).
+  revision.
 
 ## Consequences
 
 - R-GOOSE and R-SV work with the existing publishers and subscribers over
   UDP unicast and multicast, authenticated with HMAC-SHA256, behind
   `rsession.KeyProvider`.
-- Interoperability (iec61850-interop v1.6.1, CI): dscsystems in both
+- Interoperability (iec61850-interop v1.8.1, CI): dscsystems in both
   directions with every profile; libiec61850 in both directions with
-  HMAC-SHA256-128/-256 towards it and version 2 HMAC-SHA256-128 from it,
+  HMAC-SHA256-128/-256 towards it (with `Config.InclusiveAPDULength` since
+  libiec61850 1.6.3) and version 2 HMAC-SHA256-128/-256 from it,
   its other profiles asserted as expected failures (COMPATIBILITY.md⁹).
 - When IEC TR 61850-90-5 or IEC 62351-6 becomes available, the layout
   choices above are checked against it; a difference is a wire change and

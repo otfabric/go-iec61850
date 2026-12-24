@@ -244,12 +244,13 @@ from a peer stack is listed in [INTEROP.md](INTEROP.md) and
   it, since 90-5 itself was not available. `interop/rsession_test.go`
   exchanges it with dscsystems/go-iec61850 (both directions, GOOSE and
   SV, versions 1 and 2, the three HMACs) and libiec61850 against the
-  pinned iec61850-interop v1.6.1 images in CI. libiec61850 at the pinned
-  revision interoperates only with HMAC-SHA256-128 and -256 towards it and
-  version 2 HMAC-SHA256-128 from it: it sends version 2 only, no
-  HMAC-SHA256-80 signature, an HMAC-SHA256-256 signature length of 16
-  (refused here as malformed), and an APDU length two octets too long
-  (accepted here on the last element only); see COMPATIBILITY.md⁹. A restarted publisher's SPDUs are
+  pinned iec61850-interop v1.8.1 images in CI. libiec61850 v1.6.3
+  interoperates only with HMAC-SHA256-128 and -256, towards it with
+  `Config.InclusiveAPDULength` set and from it in version 2: it refuses an
+  APDU length that does not count its own two octets, which is what
+  `rsession` sends by default and all that libiec61850 up to 1.6.2 takes,
+  so one publisher cannot serve both; it sends version 2 only and no
+  HMAC-SHA256-80 signature; see COMPATIBILITY.md⁹. A restarted publisher's SPDUs are
   refused as replays until the key changes, unless `ReplayResetAfter` or
   `InitialSPDUNumber` is used. The replay windows are kept in memory: a
   receiver that restarts starts each stream's window at the first SPDU of
