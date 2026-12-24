@@ -13,7 +13,7 @@ A patch release: an error about the initial values of setting groups names the s
 
 ### Tests
 
-- Three tests of the server and the GOOSE publisher read a counter before the goroutine that counts had run, and now wait for it.
+- Four tests of the server and the GOOSE publisher read a counter before the goroutine that counts had run, and now wait for it.
 - The test of the leak checker names its goroutine from the start, so that a dump taken early has the name.
 
 ---
