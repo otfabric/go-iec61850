@@ -3,6 +3,16 @@
 Behaviour changes between minor releases of go-iec61850 v1, and how to
 migrate. The release notes are in [RELEASE.md](../RELEASE.md).
 
+## v1.39.0: the APDU length of R-GOOSE and R-SV
+
+**What changed.** Nothing in what `rsession` sends by default. It receives
+SPDUs with several APDUs whose lengths count their own two octets, and
+refuses an SPDU that mixes the two forms.
+
+**What to do.** Set `rsession.Config.InclusiveAPDULength` on a publisher
+whose receivers are built on libiec61850 1.6.3 or later: they refuse the
+default form. Receivers built on libiec61850 up to 1.6.2 need the default.
+
 ## v1.38.0: one source holds a share of MaxConnections
 
 **What changed.** `Server.ListenAndServe` serves at most twice

@@ -104,6 +104,13 @@ type Config struct {
 	// Both are received.
 	Version uint16
 
+	// InclusiveAPDULength sends an APDU length that counts its own two
+	// octets besides the APDU; the default is the length of the APDU
+	// alone. Both forms are received. Receivers differ: libiec61850
+	// 1.6.3 takes the inclusive form only, libiec61850 up to 1.6.2 the
+	// default form only, and dscsystems/go-iec61850 both.
+	InclusiveAPDULength bool
+
 	// InitialSPDUNumber is the number of the first SPDU sent. A
 	// publisher that restarts can continue from a persisted
 	// [Transport.NextSPDUNumber] so that receivers do not take its
@@ -627,7 +634,8 @@ func (t *Transport) Send(frame []byte) error {
 		t.sendErrors.Add(1)
 		return fmt.Errorf("rsession: send: %w", err)
 	}
-	s := SPDU{SI: t.cfg.SI, Number: n, Version: t.cfg.Version, Payloads: []Payload{p}}
+	s := SPDU{SI: t.cfg.SI, Number: n, Version: t.cfg.Version, Payloads: []Payload{p},
+		InclusiveAPDULength: t.cfg.InclusiveAPDULength}
 	b, err := Encode(&s, key)
 	if err != nil {
 		t.sendErrors.Add(1)

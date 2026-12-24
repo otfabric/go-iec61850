@@ -1,5 +1,27 @@
 # go-iec61850 Releases
 
+## v1.39.0
+
+**Date:** 2026-12-24
+**Previous release:** v1.38.1
+
+R-GOOSE and R-SV (`rsession`) with both forms of the APDU length. The APDU length of a payload element is written in two ways: the length of the APDU alone, or that plus the two octets of the length field. libiec61850 1.6.3 and dscsystems/go-iec61850 0.12.0 changed to the second in December 2026; libiec61850 1.6.3 refuses the first as malformed.
+
+### Added
+
+- **`rsession.Config.InclusiveAPDULength`** sends the second form. It is needed towards receivers built on libiec61850 1.6.3 or later. The default is unchanged, the length of the APDU alone, which is all that receivers built on libiec61850 up to 1.6.2 take. dscsystems' receivers take both.
+- `rsession.SPDU.InclusiveAPDULength`: the form `Encode` writes and `Decode` found.
+
+### Fixed
+
+- **`rsession` receives SPDUs with several payload elements in the inclusive form.** It was accepted on the last element only, so an SPDU of libiec61850 or dscsystems with two or more APDUs was refused as malformed. An SPDU has one form throughout; one that mixes them, which no known sender does, is refused as malformed.
+
+### Notes
+
+- Interop moves to [otfabric/iec61850-interop v1.8.1](https://github.com/otfabric/iec61850-interop/releases/tag/v1.8.1) (libiec61850 1.6.3, dscsystems 0.12.0, iec61850-rust 0.4). The Go publisher runs every R-GOOSE and R-SV profile with both forms. HMAC-SHA256-256 from libiec61850 now passes.
+
+---
+
 ## v1.38.1
 
 **Date:** 2026-12-24

@@ -98,7 +98,7 @@ error) and the test is skipped with that reason.
 
 ### Per-stack matrix
 
-Results with the iec61850-interop v1.6.1 images pinned in
+Results with the iec61850-interop v1.8.1 images pinned in
 `.github/workflows/interop.yml`.
 
 | Area | libiec61850 | iec61850bean | dscsystems | iec61850-rust | cbsigma |
@@ -150,20 +150,20 @@ neither affects the suites here.
 
 ⁹ `interop/rsession_test.go` (`TestRGOOSE_*`, `TestRSV_*`) runs against
 every stack whose image takes `--transport udp` (iec61850-interop contract
-1.4): the dscsystems and libiec61850 adapters (iec61850-interop v1.6.1,
+1.4): the dscsystems and libiec61850 adapters (iec61850-interop v1.8.1,
 pinned in `.github/workflows/interop.yml`), each in both directions, GOOSE
 and SV, session versions 1 and 2 with HMAC-SHA256-80, -128 and -256.
 dscsystems: all of it, and its refusal of forged, unsecured and replayed
-SPDUs. libiec61850 (`RSession` at the pinned revision 6e265c5): the Go
-publisher's SPDUs are accepted with HMAC-SHA256-128 and -256 in both
-versions, forged and unsecured ones refused; its publisher's version 2
-HMAC-SHA256-128 SPDUs are accepted by `rsession` (whose decoder tolerates
-libiec61850's APDU length, two octets too long, on the last element). The
-rest are expected failures the test asserts (`rExpectation` in
-`interop/rsession_test.go`): libiec61850 sends version 1 not at all
-(no API), HMAC-SHA256-80 without a signature, HMAC-SHA256-256 with a
-signature length of 16 (refused as malformed); it refuses every
-HMAC-SHA256-80 SPDU and keeps no replay window.
+SPDUs, with both forms of the APDU length. libiec61850 (`RSession`,
+v1.6.3): the Go publisher's SPDUs are accepted with HMAC-SHA256-128 and
+-256 in both versions **when `Config.InclusiveAPDULength` is set**, forged
+and unsecured ones refused; its publisher's version 2 HMAC-SHA256-128 and
+-256 SPDUs are accepted by `rsession`. The rest are expected failures the
+test asserts (`rExpectation` in `interop/rsession_test.go`): libiec61850
+1.6.3 refuses the default form of the APDU length as malformed (up to
+1.6.2 it took that form only); it sends version 1 not at all (no API) and
+HMAC-SHA256-80 without a signature; it refuses every HMAC-SHA256-80 SPDU
+and keeps no replay window.
 
 Stack-specific deviations are listed in iec61850-interop
 `fixtures/capabilities.json` (`knownLimitations`). Interoperability with physical IEDs has not yet been formally
