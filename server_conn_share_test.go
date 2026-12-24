@@ -94,6 +94,9 @@ func TestListenAndServe_ReconnectingSourceTakesNoPlace(t *testing.T) {
 		if err := dialFrom(t, ln, "192.0.2.2"); err != nil {
 			t.Errorf("a client behind connections being refused: %v", err)
 		}
+		// Each connection is refused on a goroutine of its own, which may
+		// not have counted it yet when the client has associated.
+		synctest.Wait()
 		if st := srv.Stats(); st.Connections != 2 || st.ConnectionsRefused != 10 {
 			t.Errorf("Stats = %+v, want 2 connections, 10 refused", st)
 		}
