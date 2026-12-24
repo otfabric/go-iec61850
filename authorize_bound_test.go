@@ -101,6 +101,11 @@ func TestAuthorizer_BoundedAtEveryDecisionPoint(t *testing.T) {
 				case <-time.After(time.Hour):
 					t.Fatalf("%s unanswered an hour after the Authorizer was called: no library bound", dp.name)
 				}
+				// The bounds of go-mms and of this library are both 5 s. When
+				// go-mms's comes first, the request is answered before this
+				// library's decision has returned to it, and until then go-mms
+				// refuses the next request itself and counts it.
+				synctest.Wait()
 				st := srv.Stats()
 				wantAbandoned(t, st, "AuthorizerAbandoned", 1)
 				if n := statCount(st, "AuthorizerLate"); n != 0 {

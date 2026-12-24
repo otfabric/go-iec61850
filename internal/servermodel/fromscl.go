@@ -5,6 +5,8 @@ package servermodel
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -753,6 +755,12 @@ func applyDAIVals(attr *DataAttribute, dai scl.DAI) {
 	attr.Overridden = true
 }
 
+// groupsOf returns the setting groups a has values for, in ascending
+// order: what is reported per group must not depend on the map order.
+func groupsOf(a *DataAttribute) []uint8 {
+	return slices.Sorted(maps.Keys(a.GroupValues))
+}
+
 // addImpliedSG adds the FC=SG attribute that an FC=SE attribute implies
 // (IEC 61850-6 Table 47: "fc=SE always also implies fc=SG"), so the
 // active group's value can be read when the SCL declares only SE.
@@ -809,8 +817,8 @@ func checkInitialValueRanges(ld *LogicalDevice, warnings *[]string) {
 		for i := range a.Children {
 			walk(name, &a.Children[i])
 		}
-		for g, text := range a.GroupValues {
-			if initialValueOutOfRange(a.BType, text) {
+		for _, g := range groupsOf(a) {
+			if text := a.GroupValues[g]; initialValueOutOfRange(a.BType, text) {
 				warn("%s: Val sGroup=%d %q is outside %s: the default value is kept", name, g, text, a.BType)
 				a.GroupValues[g] = ""
 			}
@@ -885,7 +893,7 @@ func setGroupInitialValues(ld *LogicalDevice, warnings *[]string) {
 		if a.GroupValues == nil {
 			return
 		}
-		for g := range a.GroupValues {
+		for _, g := range groupsOf(a) {
 			if g > sg.NumOfSGs && warnings != nil {
 				*warnings = append(*warnings, fmt.Sprintf("%s: Val sGroup=%d exceeds numOfSGs %d: ignored", name, g, sg.NumOfSGs))
 			}
