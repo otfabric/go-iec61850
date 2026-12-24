@@ -5,15 +5,16 @@
 **Date:** 2026-12-24
 **Previous release:** v1.38.0
 
-A patch release: building a server model from an SCL file with setting groups gives the same warnings in the same order every time. No exported identifier and no dependency changes.
+A patch release: an error about the initial values of setting groups names the same group every time. No exported identifier and no dependency changes.
 
 ### Fixed
 
-- **Setting groups are reported in order.** The initial values of setting groups (`Val sGroup`) were visited in map order, so `Model.Warnings` could come out in a different order on each build of the same file, and an error about a value named a random group of those at fault. They are now visited in ascending group order. The values a server answers were not affected. `FuzzFromSCL` found it; its three inputs are in the corpus.
+- **Setting groups are read in order.** The initial values of setting groups (`Val sGroup`) of an SCL file were visited in map order, so an error about one of several wrong values named a random group of those at fault, and the list of issues the model keeps internally had a random order. They are now visited in ascending group order. The values a server answers were not affected. `FuzzFromSCL` found it; its three inputs are in the corpus.
 
 ### Tests
 
-- Three tests of the server and the GOOSE publisher read a counter before the goroutine that counts had run, and now wait for it.
+- Four tests of the server and the GOOSE publisher read a counter before the goroutine that counts had run, and now wait for it.
+- The test of the leak checker names its goroutine from the start, so that a dump taken early has the name.
 
 ---
 
