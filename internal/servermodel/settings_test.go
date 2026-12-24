@@ -4,6 +4,8 @@ package servermodel
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,6 +87,46 @@ func TestSetGroupInitialValues(t *testing.T) {
 	}
 	// No SGCB: nothing to do.
 	setGroupInitialValues(&LogicalDevice{}, nil)
+}
+
+// TestGroupReportsAreOrdered: what is reported per setting group comes in
+// ascending order of the groups, not in the order of the map.
+func TestGroupReportsAreOrdered(t *testing.T) {
+	const groups = 9
+	ld := func(val string) *LogicalDevice {
+		vals := map[uint8]string{0: ""}
+		for g := uint8(1); g <= groups; g++ {
+			vals[g] = val
+		}
+		return &LogicalDevice{Name: "LD", Inst: "LD", LogicalNodes: []LogicalNode{
+			{Name: "LLN0", SettingGroup: &SettingGroupDef{NumOfSGs: 1, ActSG: 1}},
+			{Name: "PTOC1", DataObjects: []DataObject{{Name: "Set", Attributes: []DataAttribute{
+				{Name: "setVal", FC: "SG", BType: "INT16", GroupValues: vals},
+			}}}},
+		}}
+	}
+	var wantRange, wantBeyond []string
+	for g := 1; g <= groups; g++ {
+		wantRange = append(wantRange, fmt.Sprintf(`LD/PTOC1.Set.setVal: Val sGroup=%d "70000" is outside INT16: the default value is kept`, g))
+		if g > 1 {
+			wantBeyond = append(wantBeyond, fmt.Sprintf("LD/PTOC1.Set.setVal: Val sGroup=%d exceeds numOfSGs 1: ignored", g))
+		}
+	}
+	for range 20 {
+		if _, err := Settings(ld("x")); err == nil || !strings.Contains(err.Error(), "group 1:") {
+			t.Fatalf("Settings: %v, want the error of the lowest group", err)
+		}
+		var got []string
+		setGroupInitialValues(ld("70000"), &got)
+		if !slices.Equal(got, wantBeyond) {
+			t.Fatalf("groups beyond numOfSGs: %q, want %q", got, wantBeyond)
+		}
+		got = nil
+		checkInitialValueRanges(ld("70000"), &got)
+		if !slices.Equal(got, wantRange) {
+			t.Fatalf("values out of range: %q, want %q", got, wantRange)
+		}
+	}
 }
 
 func TestSettings(t *testing.T) {

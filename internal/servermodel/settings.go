@@ -72,7 +72,8 @@ func Settings(ld *LogicalDevice) ([]Setting, error) {
 			return
 		}
 		groups := make(map[uint8]*mms.Value, len(a.GroupValues))
-		for g, text := range a.GroupValues {
+		for _, g := range groupsOf(a) {
+			text := a.GroupValues[g]
 			v := defaultMMSValue(ts)
 			if text != "" {
 				var err error
