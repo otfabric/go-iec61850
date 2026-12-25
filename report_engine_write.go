@@ -169,7 +169,7 @@ func (re *ReportEngine) HandleRCBWrite(ctx context.Context, ldName, rcbItemID, s
 		}
 		return re.writeConfigLocked(rt, subfield, val)
 
-	case "ConfRev", "SqNum", "TimeOfEntry", "Owner":
+	case "ConfRev", "SqNum", "TimeofEntry", "TimeOfEntry", "Owner":
 		// IEC 61850-8-1 Table 61/63 "May not be written"; §8.1.3.4.4.2.
 		return rcbError(rcbErrReadOnly, rcbItemID, "%s is read-only", subfield)
 
@@ -438,7 +438,7 @@ func (re *ReportEngine) purgeLocked(rt *rcbRuntime) {
 	rt.resync = false
 	rt.stopAggLocked()
 	re.store.Set(rt.sk("EntryID"), mms.NewOctetString(make([]byte, 8)))
-	re.store.Set(rt.sk("TimeOfEntry"), binaryTimeZero())
+	re.store.Set(rt.sk("TimeofEntry"), binaryTimeZero())
 }
 
 // hasEntryLocked reports whether the entry with the given id is in the
@@ -454,11 +454,11 @@ func (re *ReportEngine) publishNewestEntryLocked(rt *rcbRuntime) {
 	e, ok := rt.bufNewestLocked()
 	if !ok {
 		re.store.Set(rt.sk("EntryID"), mms.NewOctetString(make([]byte, 8)))
-		re.store.Set(rt.sk("TimeOfEntry"), binaryTimeZero())
+		re.store.Set(rt.sk("TimeofEntry"), binaryTimeZero())
 		return
 	}
 	re.store.Set(rt.sk("EntryID"), mms.NewOctetString(encodeEntryID(e.ID)))
-	re.store.Set(rt.sk("TimeOfEntry"), mms.NewBinaryTime(e.TimeOfEntry.UnixMilli()))
+	re.store.Set(rt.sk("TimeofEntry"), mms.NewBinaryTime(e.TimeOfEntry.UnixMilli()))
 }
 
 // storedString returns the visible-string content of v, "" otherwise.

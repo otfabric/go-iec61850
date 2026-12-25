@@ -229,7 +229,7 @@ func printRCB(w io.Writer, ldName, lnName string, rpt *ReportDef) error {
 	if !rpt.Buffered {
 		subfields = append(subfields, "Resv")
 	} else {
-		subfields = append(subfields, "PurgeBuf", "EntryID", "TimeOfEntry")
+		subfields = append(subfields, "PurgeBuf", "EntryID", "TimeofEntry")
 	}
 	for _, sf := range subfields {
 		subItemID := rcbItemID + "$" + sf

@@ -625,7 +625,7 @@ func (re *ReportEngine) takeLocked(rt *rcbRuntime, e ReportEntry) reportParams {
 		// §17.2.2.15: while enabled EntryID is the last one formatted
 		// and queued for transmission; §17.2.2.16 its TimeOfEntry.
 		re.store.Set(rt.sk("EntryID"), mms.NewOctetString(entryID))
-		re.store.Set(rt.sk("TimeOfEntry"), mms.NewBinaryTime(e.TimeOfEntry.UnixMilli()))
+		re.store.Set(rt.sk("TimeofEntry"), mms.NewBinaryTime(e.TimeOfEntry.UnixMilli()))
 	}
 	return p
 }

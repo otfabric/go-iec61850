@@ -328,7 +328,7 @@ func TestSpec_8_1_Table61_ReadOnlyAttributesDenied(t *testing.T) {
 	for attr, v := range map[string]*mms.Value{
 		"ConfRev":     mms.NewUnsigned(99),
 		"SqNum":       mms.NewUnsigned(7),
-		"TimeOfEntry": mms.NewBinaryTime(time.Now().UnixMilli()),
+		"TimeofEntry": mms.NewBinaryTime(time.Now().UnixMilli()),
 	} {
 		if code := dataAccessCode(rawWrite(c, specBRCB+"$"+attr, v)); code != mms.DataAccessErrorObjectAccessDenied {
 			t.Errorf("%s: code %v, want object-access-denied", attr, code)

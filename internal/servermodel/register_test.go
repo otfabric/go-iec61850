@@ -83,7 +83,7 @@ func TestRegisterModel_RCBSubfields(t *testing.T) {
 	subfields := []string{
 		"RptID", "RptEna", "DatSet", "ConfRev", "OptFlds",
 		"BufTm", "SqNum", "TrgOps", "IntgPd", "GI",
-		"PurgeBuf", "EntryID", "TimeOfEntry",
+		"PurgeBuf", "EntryID", "TimeofEntry",
 	}
 	for _, sf := range subfields {
 		key := StoreKey("IED1LD1", "LLN0$BR$brcbEvents01$"+sf)
@@ -103,6 +103,20 @@ func TestRegisterModel_RCBSubfields(t *testing.T) {
 	}
 	if dsStr != "IED1LD1/LLN0$dsEvents" {
 		t.Errorf("DatSet = %q, want IED1LD1/LLN0$dsEvents", dsStr)
+	}
+}
+
+func TestBuildRCBFields_TimeofEntrySpec(t *testing.T) {
+	fields := buildRCBFields(&ReportDef{Name: "brcb01", Buffered: true}, "rpt01", "IED1LD1", "LLN0")
+	last := fields[len(fields)-1]
+	if last.suffix != "TimeofEntry" {
+		t.Fatalf("last BRCB component = %q, want %q (IEC 61850-8-1 Table 61)", last.suffix, "TimeofEntry")
+	}
+	if last.typeSpec.Type != mms.ValueTypeBinaryTime || last.typeSpec.Size != 6 {
+		t.Fatalf("TimeofEntry TypeSpec = %+v, want {Type:BinaryTime Size:6}", last.typeSpec)
+	}
+	if ts := btypeToMMS["EntryTime"]; ts.Type != mms.ValueTypeBinaryTime || ts.Size != 6 {
+		t.Fatalf("EntryTime TypeSpec = %+v, want {Type:BinaryTime Size:6}", ts)
 	}
 }
 
