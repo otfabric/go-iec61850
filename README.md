@@ -11,6 +11,8 @@ A pure-Go IEC 61850 stack: **MMS client and server**, **GOOSE** and
 **Sampled Values** publishers and subscribers, and **SCL** parsing and
 validation. No cgo, Go 1.26+.
 
+New to IEC 61850? Start with [PROTOCOL.md](PROTOCOL.md).
+
 Logical devices, logical nodes, data objects and attributes, functional
 constraints, datasets, report, GOOSE and SV control blocks, quality and
 timestamps are first-class Go types. You work with IEC 61850 semantics, not
@@ -926,6 +928,7 @@ CI runs them as root. Releases are cut by the `release.yml` workflow;
 | Document | Description |
 |----------|-------------|
 | [pkg.go.dev](https://pkg.go.dev/github.com/otfabric/go-iec61850) | Go reference for every package |
+| [PROTOCOL.md](PROTOCOL.md) | IEC 61850 explained for newcomers |
 | [API.md](API.md) | Public API reference (client, server, goose, sv, l2, scl) |
 | [GOOSE.md](GOOSE.md) | GOOSE publisher, subscriber, transports, SCL binding, server GoCBs |
 | [SV.md](SV.md) | Sampled Values publisher, subscriber, 9-2LE, SCL binding, server MSVCBs |
