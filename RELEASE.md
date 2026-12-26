@@ -1,5 +1,22 @@
 # go-iec61850 Releases
 
+## v1.39.1
+
+**Date:** 2026-12-26
+**Previous release:** v1.39.0
+
+Built on go-mms v1.28.2 (was v1.28.1). A patch release: no exported identifier changes.
+
+### Fixed
+
+- `Close` and `Abort` of a client whose bound ends while a callback blocks wait up to 100 ms for the `ConnectionClosed` observation they start then, instead of sometimes returning just before it and counting it as abandoned (go-mms v1.28.2).
+
+### Documentation
+
+- [PROTOCOL.md](PROTOCOL.md) introduces IEC 61850 to readers who do not know it.
+
+---
+
 ## v1.39.0
 
 **Date:** 2026-12-24
