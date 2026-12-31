@@ -128,8 +128,10 @@ func TestPublisherRetransmissionCurve(t *testing.T) {
 			break
 		}
 	}
+	// Sent counts a frame once Send has returned, after its reception.
+	waitFor(t, func() bool { return p.State().Sent >= 8 })
 	st := p.State()
-	if st.StNum != 2 || !st.Enabled || st.Sent < 8 {
+	if st.StNum != 2 || !st.Enabled {
 		t.Errorf("state = %+v", st)
 	}
 	cancel()

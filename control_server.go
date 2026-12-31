@@ -157,6 +157,8 @@ type ControlHandler struct {
 	// it is a [*ControlError] with another AddCause. An Operate refused
 	// by a test gets a negative response and, for a time activated
 	// operate, a negative termination; nil ignores the Check bit (20.5.2.7).
+	// ctx ends with a Cancel of a time activated operate; the control
+	// takes no further Operate until the check has returned.
 	CheckInterlock func(ctx context.Context, req ControlRequest) error
 
 	// CheckSynchro is the synchrocheck, a dynamic test (IEC 61850-7-2
@@ -283,8 +285,75 @@ type controlRegistration struct {
 	gen        uint64      // selection generation, for the deselect timer
 	timer      *time.Timer // deselect timer (sboTimeout)
 	abort      chan struct{}
+	// test is the run of the tests of a time activated operate, from
+	// operTm until the checks have returned, also after a Cancel ended the
+	// operate: a further Operate is refused while it is set, so that a
+	// check that does not return is held once.
+	test *controlTest
+	// executions counts the operates that entered the execution: a Cancel
+	// that finds one begun while it was decided came too late.
+	executions uint64
 
 	stMu sync.Mutex // serializes stSeld updates
+}
+
+// controlTest is one run of the tests of a time activated operate.
+type controlTest struct {
+	cancel context.CancelCauseFunc // ends the checks' context
+	task   *backgroundTask
+}
+
+// cancelledTestGrace is how long the checks of a cancelled time activated
+// operate may take to return before their task is counted as abandoned.
+const cancelledTestGrace = time.Second
+
+// cancelTestLocked ends the context of the checks that a Cancel found
+// running; reg.mu is held. Those that have not returned after
+// cancelledTestGrace are counted in ServerStats.ControlTasksAbandoned.
+func (s *Server) cancelTestLocked(reg *controlRegistration) {
+	test := reg.test
+	if test == nil {
+		return
+	}
+	test.cancel(errCancelledInTest)
+	time.AfterFunc(cancelledTestGrace, func() {
+		reg.mu.Lock()
+		defer reg.mu.Unlock()
+		if reg.test == test && s.bg.abandon(test.task) {
+			s.logger.Warn("iec61850: a check of a cancelled time activated operate has not returned", "control", reg.ld+"/"+reg.ln+"."+reg.doPath)
+		}
+	})
+}
+
+// endTest records that the checks of an operate returned, with err. It
+// returns the reason not to execute the operate: err, that a Cancel ended
+// it meanwhile, or that the server was closed; without one the operate
+// enters the execution. ours is false when a Cancel ended it: the state of
+// the control is then no longer the operate's. test is the run of a time
+// activated operate, nil for an immediate one.
+func (s *Server) endTest(reg *controlRegistration, test *controlTest, abort chan struct{}, req ControlRequest, err error) (ours bool, _ error) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if test != nil {
+		reg.test = nil
+	}
+	if reg.state != ctlTesting || reg.abort != abort {
+		return false, newControlRefusal(req, "operate", AddCauseAbortionByCancel, fmt.Errorf("%w: %w", ErrOperateFailed, errCancelledInTest))
+	}
+	if err == nil && s.controlsEnded.Load() {
+		err = closedRefusal(req, "operate", ErrOperateFailed)
+	}
+	if err == nil {
+		reg.state = ctlExecuting
+		reg.executions++
+	}
+	return true, err
+}
+
+// closedRefusal refuses a control service because Close or Shutdown has
+// stopped the controls.
+func closedRefusal(req ControlRequest, op string, failed error) error {
+	return newControlRefusal(req, op, AddCauseUnknown, fmt.Errorf("%w: %w", failed, mms.ErrServerClosed))
 }
 
 // DefaultSelectTimeout is the default SBO select timeout applied when
@@ -613,8 +682,10 @@ type backgroundTasks struct {
 	closed  bool
 	running map[*backgroundTask]struct{}
 	// abandoned counts the tasks that a stop stopped waiting for while
-	// they still ran.
-	abandoned atomic.Uint64
+	// they still ran, each once; abandonedRunning is how many of them
+	// have not returned yet.
+	abandoned        atomic.Uint64
+	abandonedRunning atomic.Int64
 	// goroutines are the tasks' goroutines, so that a stop called on one
 	// of them does not wait for itself.
 	goroutines oncall.Group
@@ -622,12 +693,32 @@ type backgroundTasks struct {
 
 // backgroundTask is one tracked goroutine.
 type backgroundTask struct {
-	done chan struct{} // closed when the goroutine returns
+	done      chan struct{} // closed when the goroutine returns
+	abandoned bool          // counted as abandoned; under backgroundTasks.mu
 }
 
 // start runs f in a tracked goroutine with a context that ends on stop.
 // It reports false, without running f, once stop has been called.
 func (b *backgroundTasks) start(f func(life context.Context)) bool {
+	return b.startTask(func(life context.Context, _ *backgroundTask) { f(life) })
+}
+
+// abandon counts the task t as abandoned, unless it was before or has
+// returned, and reports whether it did.
+func (b *backgroundTasks) abandon(t *backgroundTask) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, running := b.running[t]; !running || t.abandoned {
+		return false
+	}
+	t.abandoned = true
+	b.abandoned.Add(1)
+	b.abandonedRunning.Add(1)
+	return true
+}
+
+// startTask is start for an f that takes its task.
+func (b *backgroundTasks) startTask(f func(life context.Context, t *backgroundTask)) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
@@ -646,10 +737,13 @@ func (b *backgroundTasks) start(f func(life context.Context)) bool {
 		defer func() {
 			b.mu.Lock()
 			delete(b.running, t)
+			if t.abandoned {
+				b.abandonedRunning.Add(-1)
+			}
 			b.mu.Unlock()
 			close(t.done)
 		}()
-		f(life)
+		f(life, t)
 	})
 	return true
 }
@@ -658,11 +752,19 @@ func (b *backgroundTasks) start(f func(life context.Context)) bool {
 // within ctx and at most 5 s, except the goroutine it is called on, which
 // returns after its caller. When ctx or the 5 s end first it returns
 // ctx's error or context.DeadlineExceeded; the tasks still running stay
-// tracked and counted as abandoned. Called on a task's goroutine while
-// tasks of other servers run too, it cannot tell its own task from the
-// others: it waits until one task is left and counts that one as
-// abandoned. It is idempotent; a later stop waits again.
+// tracked and are counted as abandoned, each once, and in abandonedRunning
+// until they return. Called on a task's goroutine while tasks of other
+// servers run too, it cannot tell its own task from the others: it waits
+// until one task is left and counts that one as abandoned. It is
+// idempotent; a later stop waits again.
 func (b *backgroundTasks) stop(ctx context.Context) error {
+	_, err := b.stopCounting(ctx)
+	return err
+}
+
+// stopCounting is stop that also returns how many tasks it counted as
+// abandoned that no earlier stop had.
+func (b *backgroundTasks) stopCounting(ctx context.Context) (int, error) {
 	b.mu.Lock()
 	b.closed = true
 	if b.cancel != nil {
@@ -682,13 +784,34 @@ func (b *backgroundTasks) stop(ctx context.Context) error {
 	for i, t := range tasks {
 		dones[i] = t.done
 	}
-	open, err := oncall.WaitAllBut(ctx, dones, keep)
-	n := len(open)
+	_, err := oncall.WaitAllBut(ctx, dones, keep)
+	// The tasks still running are those still tracked: a task leaves
+	// b.running under b.mu when it returns.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(b.running)
 	if where == oncall.Own && n > 0 {
 		n-- // one left is the caller's
 	}
-	b.abandoned.Add(uint64(n))
-	return err
+	// The caller's own task (Own) is not counted: which of the running
+	// ones it is cannot be told, so n of them are, those not counted
+	// before.
+	counted, newly := 0, 0
+	for t := range b.running {
+		if counted == n {
+			break
+		}
+		if t.abandoned {
+			counted++ // counted by an earlier stop
+			continue
+		}
+		t.abandoned = true
+		b.abandoned.Add(1)
+		b.abandonedRunning.Add(1)
+		counted++
+		newly++
+	}
+	return newly, err
 }
 
 // --- state machine -------------------------------------------------------
@@ -889,6 +1012,9 @@ func (s *Server) doSelect(ctx context.Context, reg *controlRegistration, req Con
 			return release(err)
 		}
 	}
+	if s.controlsEnded.Load() {
+		return release(closedRefusal(req, "select", ErrSelectFailed))
+	}
 	if reg.handler.OnSelect != nil {
 		if err := callControlHandler(s.cb, reg.handler.OnSelect, ctx, req); err != nil {
 			return release(err)
@@ -899,6 +1025,11 @@ func (s *Server) doSelect(ctx context.Context, reg *controlRegistration, req Con
 	if reg.state != ctlSelecting || reg.gen != gen {
 		reg.mu.Unlock()
 		return newControlRefusal(req, "select", AddCauseObjectAlreadySelected, ErrSelectFailed)
+	}
+	if s.controlsEnded.Load() {
+		s.unselectLocked(reg)
+		reg.mu.Unlock()
+		return closedRefusal(req, "select", ErrSelectFailed)
 	}
 	reg.sel = controlSelection{conn: sc, withValue: withValue, origin: req.Origin, ctlNum: req.CtlNum,
 		ctlVal: req.CtlVal, test: req.Test, check: req.Check}
@@ -914,6 +1045,11 @@ func (s *Server) doSelect(ctx context.Context, reg *controlRegistration, req Con
 func (s *Server) selectRefusal(ctx context.Context, reg *controlRegistration, req ControlRequest) error {
 	reg.mu.Lock()
 	released := s.expireLocked(reg, time.Now())
+	if s.controlsEnded.Load() {
+		reg.mu.Unlock()
+		s.afterRelease(ctx, reg, released)
+		return closedRefusal(req, "select", ErrSelectFailed)
+	}
 	switch reg.state {
 	case ctlWaitActivation, ctlExecuting, ctlTesting:
 		reg.mu.Unlock()
@@ -938,8 +1074,15 @@ func (s *Server) operateRefusal(ctx context.Context, reg *controlRegistration, s
 	reg.mu.Lock()
 	released := s.expireLocked(reg, time.Now())
 	switch {
-	case reg.state == ctlWaitActivation || reg.state == ctlExecuting || reg.state == ctlTesting:
+	case s.controlsEnded.Load():
 		reg.mu.Unlock()
+		s.afterRelease(ctx, reg, released)
+		return closedRefusal(req, "operate", ErrOperateFailed)
+	case reg.state == ctlWaitActivation || reg.state == ctlExecuting || reg.state == ctlTesting, reg.test != nil:
+		// The checks of a cancelled operate that have not returned count
+		// as one in execution.
+		reg.mu.Unlock()
+		s.afterRelease(ctx, reg, released)
 		return newControlRefusal(req, "operate", AddCauseCommandAlreadyExec, ErrOperateFailed)
 	case reg.ctlModel.IsSBO() && reg.state == ctlSelecting && reg.sel.conn != sc,
 		reg.ctlModel.IsSBO() && reg.state == ctlReady && reg.sel.conn != sc:
@@ -1085,13 +1228,14 @@ func (s *Server) operate(ctx context.Context, reg *controlRegistration, req Cont
 
 	// PerformTest and WaitForExecution (IEC 61850-7-2 Figures 38 to 42):
 	// a failed test is a negative Operate response.
-	if err := s.performTests(ctx, reg, req, abort); err != nil {
-		end(false)
-		return err
-	}
 	// A Cancel that ended the operation meanwhile owns its end.
-	if owned = s.enterExecuting(reg, abort); !owned {
-		return newControlRefusal(req, "operate", AddCauseAbortionByCancel, fmt.Errorf("%w: %w", ErrOperateFailed, errCancelledInTest))
+	ours, err := s.endTest(reg, nil, abort, req, s.performTests(ctx, reg, req, abort))
+	if err != nil {
+		owned = false
+		if ours {
+			end(false)
+		}
+		return err
 	}
 	if err := s.runOperate(ctx, reg, req); err != nil {
 		end(false)
@@ -1108,18 +1252,6 @@ func (s *Server) operate(ctx context.Context, reg *controlRegistration, req Cont
 	}
 	s.finishOperation(ctx, reg, true)
 	return nil
-}
-
-// enterExecuting moves an operate whose tests passed to execution; false
-// when a Cancel ended it meanwhile.
-func (s *Server) enterExecuting(reg *controlRegistration, abort chan struct{}) bool {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	if reg.state != ctlTesting || reg.abort != abort {
-		return false
-	}
-	reg.state = ctlExecuting
-	return true
 }
 
 // startTravel completes the travel of an operate with normal security in
@@ -1158,7 +1290,7 @@ func (s *Server) finishOperation(ctx context.Context, reg *controlRegistration, 
 		return
 	}
 	reg.abort = nil
-	if ok && reg.ctlModel.IsSBO() && s.operateMany(reg) && !s.connLost(reg.sel.conn) {
+	if ok && reg.ctlModel.IsSBO() && s.operateMany(reg) && !s.connLost(reg.sel.conn) && !s.controlsEnded.Load() {
 		s.readyLocked(reg, time.Now())
 	} else {
 		s.unselectLocked(reg)
@@ -1175,7 +1307,7 @@ func (s *Server) finishOperation(ctx context.Context, reg *controlRegistration, 
 func (s *Server) startTimeActivated(ctx context.Context, reg *controlRegistration, req ControlRequest, oper *mms.Value, item string, abort chan struct{}) {
 	reqCtx := context.WithoutCancel(ctx)
 	operVal := oper.Clone()
-	started := s.bg.start(func(life context.Context) {
+	started := s.bg.startTask(func(life context.Context, task *backgroundTask) {
 		t := time.NewTimer(time.Until(req.OperTm))
 		defer t.Stop()
 		select {
@@ -1192,30 +1324,43 @@ func (s *Server) startTimeActivated(ctx context.Context, reg *controlRegistratio
 			return
 		}
 		reg.state = ctlTesting
+		tctx, stop := context.WithCancelCause(reqCtx)
+		test := &controlTest{cancel: stop, task: task}
+		reg.test = test
 		reg.mu.Unlock()
 		// A callback below that calls runtime.Goexit: end the operation
-		// and send a negative termination, as for a panic.
-		owned := true
+		// and send a negative termination, as for a panic. testing is set
+		// until the tests ended.
+		owned, testing := true, true
 		defer func() {
 			if owned {
-				s.finishOperation(reqCtx, reg, false)
+				ours := true
+				if testing {
+					ours, _ = s.endTest(reg, test, abort, req, exitedControlError(req))
+				}
+				if ours {
+					s.finishOperation(reqCtx, reg, false)
+				}
+				stop(nil)
 				s.sendTermination(reqCtx, life, reg, item, operVal, req, exitedControlError(req), true)
 			}
 		}()
 		// PerformTest and WaitForExecution after operTm (IEC 61850-7-2
 		// Figures 38 to 42): a failed test is a negative
 		// TimeActivatedOperate termination.
-		tctx, stop := context.WithCancel(reqCtx)
-		stopAfter := context.AfterFunc(life, stop)
+		stopAfter := context.AfterFunc(life, func() { stop(nil) })
 		err := s.performTests(tctx, reg, req, abort)
 		stopAfter()
-		stop()
-		if err == nil && !s.enterExecuting(reg, abort) {
-			err = newControlRefusal(req, "operate", AddCauseAbortionByCancel, errCancelledInTest)
-		}
+		stop(nil)
+		// A Cancel that ended the operate meanwhile owns the control's
+		// state: another operate may hold it from here on.
+		ours, err := s.endTest(reg, test, abort, req, err)
+		testing = false
 		if err != nil {
 			owned = false
-			s.finishOperation(reqCtx, reg, false)
+			if ours {
+				s.finishOperation(reqCtx, reg, false)
+			}
 			s.sendTermination(reqCtx, life, reg, item, operVal, req, err, true)
 			return
 		}
@@ -1296,7 +1441,10 @@ func (s *Server) runExecuteAndTerminate(reqCtx, life context.Context, reg *contr
 			}
 		}
 	}()
-	if execute := s.executeFn(reg, creq); execute != nil {
+	if execute := s.executeFn(reg, creq); execute != nil && s.controlsEnded.Load() {
+		// OnOperate returned after the server was closed.
+		err = closedRefusal(creq, "operate", ErrOperateFailed)
+	} else if execute != nil {
 		execCtx, stop := context.WithCancel(reqCtx)
 		if d := s.cfMillis(reg, "operTimeout"); d > 0 {
 			execCtx, stop = context.WithTimeout(reqCtx, d)
@@ -1341,7 +1489,12 @@ func (s *Server) sendTermination(reqCtx, life context.Context, reg *controlRegis
 	sendCtx, cancel := context.WithTimeout(reqCtx, unsolicitedSendTimeout)
 	defer cancel()
 	defer context.AfterFunc(life, cancel)()
-	werr := sc.SendInformationReport(sendCtx, req)
+	// Nothing is sent once the server was closed: life is checked here,
+	// because AfterFunc cancels sendCtx on a goroutine of its own.
+	werr := life.Err()
+	if werr == nil {
+		werr = sc.SendInformationReport(sendCtx, req)
+	}
 	if s.sec != nil && s.sec.events != nil {
 		e := SecurityEvent{Kind: SecurityCommandTermination, Service: ACSIOperate, Reference: creq.Ref, FC: FCCO, Err: err, WriteErr: werr}
 		if timeActivated {
@@ -1385,7 +1538,7 @@ func (s *Server) cancel(ctx context.Context, reg *controlRegistration, req Contr
 		// IEC 61850-7-2 Table 47: a Cancel without a selection is
 		// answered positively (OnCancel decides).
 	}
-	state, gen := reg.state, reg.gen
+	state, gen, executions := reg.state, reg.gen, reg.executions
 	reg.mu.Unlock()
 	s.afterRelease(ctx, reg, released)
 
@@ -1399,13 +1552,20 @@ func (s *Server) cancel(ctx context.Context, reg *controlRegistration, req Contr
 	}
 
 	reg.mu.Lock()
-	if state != ctlUnselected && reg.state == ctlExecuting && reg.gen == gen {
-		// The operation left its tests or its wait for operTm while
-		// OnCancel ran: too late to cancel (Table 47, Operate).
+	if state != ctlUnselected && reg.executions != executions {
+		// The operation left its tests or its wait for operTm while the
+		// Authorizer or OnCancel ran, and may have ended since: too late
+		// to cancel (Table 47, Operate).
 		reg.mu.Unlock()
 		return newControlRefusal(req, "cancel", AddCauseCommandAlreadyExec, ErrCancelFailed)
 	}
-	if state != ctlUnselected && reg.state == state && reg.gen == gen {
+	// What the Cancel found may have gone on meanwhile, from the wait for
+	// operTm to the tests, from the selection to an operate, or from
+	// OnSelect to the selection (the next generation): it is ended in
+	// whatever state it is now.
+	same := reg.gen == gen || state == ctlSelecting && reg.gen == gen+1
+	if state != ctlUnselected && reg.state != ctlUnselected && same && reg.sel.conn == sc {
+		s.cancelTestLocked(reg)
 		if reg.abort != nil {
 			close(reg.abort)
 			reg.abort = nil
@@ -1753,8 +1913,9 @@ func (s *Server) stopControls() {
 	s.controlMu.RLock()
 	defer s.controlMu.RUnlock()
 	for _, reg := range s.controls {
+		// The generation stays: a Select or Cancel that is still decided
+		// finds its control and leaves it unselected.
 		reg.mu.Lock()
-		reg.gen++
 		if reg.timer != nil {
 			reg.timer.Stop()
 			reg.timer = nil

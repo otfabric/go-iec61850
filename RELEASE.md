@@ -1,9 +1,6 @@
 # go-iec61850 Releases
 
-## v1.36.0
-
-**Date:** unreleased
-**Previous release:** v1.35.0
+## Unreleased
 
 ### Added
 
@@ -12,6 +9,181 @@
 ### Documentation
 
 - API.md (ServerOptions, DataWrite).
+
+---
+
+## v1.39.1
+
+**Date:** 2026-12-26
+**Previous release:** v1.39.0
+
+Built on go-mms v1.28.2 (was v1.28.1). A patch release: no exported identifier changes.
+
+### Fixed
+
+- `Close` and `Abort` of a client whose bound ends while a callback blocks wait up to 100 ms for the `ConnectionClosed` observation they start then, instead of sometimes returning just before it and counting it as abandoned (go-mms v1.28.2).
+
+### Documentation
+
+- [PROTOCOL.md](PROTOCOL.md) introduces IEC 61850 to readers who do not know it.
+
+---
+
+## v1.39.0
+
+**Date:** 2026-12-24
+**Previous release:** v1.38.1
+
+R-GOOSE and R-SV (`rsession`) with both forms of the APDU length. The APDU length of a payload element is written in two ways: the length of the APDU alone, or that plus the two octets of the length field. libiec61850 1.6.3 and dscsystems/go-iec61850 0.12.0 changed to the second in December 2026; libiec61850 1.6.3 refuses the first as malformed.
+
+### Added
+
+- **`rsession.Config.InclusiveAPDULength`** sends the second form. It is needed towards receivers built on libiec61850 1.6.3 or later. The default is unchanged, the length of the APDU alone, which is all that receivers built on libiec61850 up to 1.6.2 take. dscsystems' receivers take both.
+- `rsession.SPDU.InclusiveAPDULength`: the form `Encode` writes and `Decode` found.
+
+### Fixed
+
+- **`rsession` receives SPDUs with several payload elements in the inclusive form.** It was accepted on the last element only, so an SPDU of libiec61850 or dscsystems with two or more APDUs was refused as malformed. An SPDU has one form throughout; one that mixes them, which no known sender does, is refused as malformed.
+
+### Notes
+
+- Interop moves to [otfabric/iec61850-interop v1.8.1](https://github.com/otfabric/iec61850-interop/releases/tag/v1.8.1) (libiec61850 1.6.3, dscsystems 0.12.0, iec61850-rust 0.4). The Go publisher runs every R-GOOSE and R-SV profile with both forms. HMAC-SHA256-256 from libiec61850 now passes.
+
+---
+
+## v1.38.1
+
+**Date:** 2026-12-24
+**Previous release:** v1.38.0
+
+A patch release: an error about the initial values of setting groups names the same group every time. No exported identifier and no dependency changes.
+
+### Fixed
+
+- **Setting groups are read in order.** The initial values of setting groups (`Val sGroup`) of an SCL file were visited in map order, so an error about one of several wrong values named a random group of those at fault, and the list of issues the model keeps internally had a random order. They are now visited in ascending group order. The values a server answers were not affected. `FuzzFromSCL` found it; its three inputs are in the corpus.
+
+### Tests
+
+- Four tests of the server and the GOOSE publisher read a counter before the goroutine that counts had run, and now wait for it.
+- The test of the leak checker names its goroutine from the start, so that a dump taken early has the name.
+
+---
+
+## v1.38.0
+
+**Date:** 2026-12-22
+**Previous release:** v1.37.0
+
+Built on go-mms v1.28.1 (was v1.27.0). One source no longer takes every place of `ServerOptions.MaxConnections`, also when that is small. No exported identifier is added, removed or changed. Minor: see Breaking and [docs/upgrading.md](docs/upgrading.md#v1380-one-source-holds-a-share-of-maxconnections).
+
+### Breaking
+
+- **One source holds a share of `MaxConnections`.** Before: `ListenAndServe` counted connections only in total. go-mms bounds those of one source that wait for their association request, but at 8 or more, so with a `MaxConnections` of 16 or less one peer that connected and sent nothing could take every place, and every other client was closed at accept. Now: one source (an IPv4 address, an IPv6 /64, or all connections without a remote address together) holds at most twice its share of the associations and 8 more, 24 by default, and always fewer than `MaxConnections` when that is above 1. A connection beyond it is closed before `OnConnect` and counted in `ServerStats.ConnectionsRefused`. Who notices: servers with a small `MaxConnections` whose clients share one address; with the share reached, a further connection is closed instead of being refused with an AARE. Connections being checked or refused are open beside the served ones for a moment, together at most 16 more than `MaxConnections`; `ServerStats.Connections` does not count them. Migration: raise `MaxConnections`, or `MMS.MaxAssociationsPerSource` with it.
+- **The bounds of go-mms v1.28.0 reach go-iec61850.** A `Transport` call that the server stopped waiting for keeps its association's place of `MMS.MaxAssociations` and of its source's `MMS.MaxAssociationsPerSource` until it returns. Who notices: servers on a custom `Transport` that blocks. Migration: make its calls return.
+
+### Fixed
+
+- One source could keep every other client out of a server with a small `MaxConnections`. `TestListenAndServe_SilentSourceLeavesPlaces`, `TestListenAndServe_ReconnectingSourceTakesNoPlace`, `TestListenAndServe_SourcePlacesGivenBack`.
+- `Dial` could return an error that did not match `context.Canceled` or `context.DeadlineExceeded` when its context ended while it waited for the association response (go-mms v1.28.1; since v1.37.0). `TestLifecycle_DialCancelDuringHandshake`.
+- A custom `Transport` whose `RemoteAddr` panicked ended the process. The panic is now recovered and counted in `CallbacksRecovered`, and the connection has no remote address. `TestListenAndServe_RemoteAddrIsolated`.
+
+### Docs
+
+- SECURITY.md, OBSERVABILITY.md, docs/upgrading.md.
+
+---
+
+## v1.37.0
+
+**Date:** 2026-12-22
+**Previous release:** v1.36.0
+
+The `Authorizer` is bounded by the library at every decision point, and `Server.Close` and `Shutdown` count in `ServerStats` the application code they stop waiting for. GOOSE and SV publishers drain within a bound on `Close`, and a GOOSE stream of which only out-of-order frames arrive times out. What a callback that does not return can hold no longer grows with reconnects or re-enabled control blocks, and security-relevant observations have capacity that ordinary ones do not take. The repository moves to otfabric/engineering policy 1.11 (CONC-R01, CONC-R02, OBS-R03). A minor release under ADR-0021 and ADR-0022: v1 behaviours change (see Breaking and [docs/upgrading.md](docs/upgrading.md#v1370-authorize-bounded-at-every-decision-close-counts-what-it-stops-waiting-for-publishers-drain-on-close)). Exported identifiers are only added (gorelease: compatible).
+
+### Breaking
+
+- **Every `Authorizer` decision is bounded by the library.** Before: a decision for a variable of a Read or Write, or for a control service, ran on the association's goroutine and was waited for as long as it took; the association's next requests waited with it. Now: every call of `ServerOptions.Authorize` runs on a goroutine of its own and is waited for at most `ServerOptions.AuthorizeTimeout` (5 s by default, at most `MaxAuthorizeTimeout`, 1 min). A call that has not returned then refuses its operation with a reason matching `ErrDecisionTimedOut` (in the `SecurityDecision` event, logged at Warn), and is counted in `ServerStats.AuthorizerAbandoned` and in `AuthorizerAbandonedRunning` until it returns. Until it returns, the next decisions of its association are refused without calling it (`AuthorizerNotCalled`), and the decision it returns late is discarded (`AuthorizerLate`). The other MMS requests stay decided in go-mms's Authorizer as in v1.35.0, now within both bounds, the earlier refusing; `ErrDecisionTimedOut` is `mms.ErrDecisionTimedOut`, so go-mms's refusals match it too. A panic refuses and a `runtime.Goexit` ends the association's goroutine, as before. `NewServer` refuses a negative `AuthorizeTimeout` or one above 1 min (`ErrInvalidArgument`); zero is the default. Who notices: servers whose `Authorizer` takes longer than 5 s for a Read, a Write or a control, such as one that asks a remote policy service: those operations are refused. No option restores the old behaviour: no value of `AuthorizeTimeout` removes the bound.
+- **`goose.Publisher.Close` and `sv.Publisher.Close` drain within a bound.** Before: `Close` stopped the publisher and returned at once; the frames and observations queued were sent after it returned, and a `Transport.Send`, SV `Source` or `Clock` call that did not return was counted nowhere. Now: `Close` is `CloseContext` with a context of `DefaultCloseTimeout` (5 s). It waits for the frames queued before it (GOOSE), for `Run` (SV), for a `Clock` call in progress and for the `Metrics` calls and log records queued, within its context and at most 5 s, and returns `context.DeadlineExceeded` when it stops waiting. The frames still queued are then dropped (`SendDropped`), and a call that has not returned is counted in `PublisherState.SendAbandoned` or `ClockAbandoned` (and `*Running` until it returns). Called from the publisher's own `Transport`, it does not wait for that call. Who notices: programs that close a publisher with frames queued on a slow `Transport`, or whose `Transport`, `Source` or `Clock` blocks: `Close` takes up to 5 s and returns an error. No option restores the old behaviour; a `CloseContext` with a context that has ended returns at once and drops what is queued.
+- **A GOOSE frame out of order no longer keeps its stream alive.** Before: a frame rejected as out of order (`EventOutOfOrder`) refreshed the stream's timeAllowedToLive supervision and set its status to `ok`, so a stream of which only such frames arrived, such as a publisher that restarted with a `T` that is not after its last one, stayed `ok` and its states were never delivered until stNum passed the last accepted one. Now: such a frame changes neither the supervision nor the status. The stream times out (`EventTimeout`, `StatusTimeout`) once the timeAllowedToLive of the last accepted frame has passed, and then a lower stNum, or a lower sqNum of the same stNum, is a restart (`EventRestart`) whatever its `T`. While that timeAllowedToLive runs, a lower stNum is a restart only with a later `T`, as in v1.34.1. Who notices: GOOSE subscribers of a publisher that restarts with a `T` that does not advance, which now see `timeout` and then `EventRestart` and its states, instead of `ok` and out-of-order frames; applications that count `EventOutOfOrder` frames as signs of life. A publisher's `T` must not go back across a restart (IEC 61850-7-2 18.2.3.5). No option restores the old behaviour.
+- **Abandoned `Authorizer` calls are bounded across associations.** Before (v1.36.0): a call that did not return held its association, and so a place of `MaxConnections`. Now that decisions are bounded, such a call outlives its association: every call takes a place until it returns, at most `MaxConnections` in the server (or `MMS.MaxAssociations` when that is more), and those from one source (an IPv4 address or an IPv6 /64) at most `MMS.MaxAssociationsPerSource` (8 by default). At either bound the operations are refused without calling the `Authorizer` (`ErrDecisionTimedOut`, `AuthorizerNotCalled`) until one returns. Who notices: servers whose `Authorizer` does not return. Migration: make it honour its context.
+- **After `Close`, every Select and Operate is refused.** Before: associations that stay open after `Close` could still operate a control with normal security, and an operate with enhanced security was accepted and called `OnOperate`, but was not executed. Now: the refusal has AddCause unknown and wraps `mms.ErrServerClosed`. Who notices: programs that call `Close` and go on serving controls. Migration: call `Close` or `Shutdown` when the controls are to stop.
+- **The lanes that observers of ended associations hold are bounded.** Before: `SecurityEvents`, `OnConnect` or `OnDisconnect` calls that did not return kept a goroutine and a queue for each association a peer opened and ended. Now: while `MaxConnections` and 16 to 128 more ended associations (as many more as `MaxConnections` within those) hold a call or observations, those of further associations are dropped, counted in `ObservationsDropped` (the `SecurityEvents` also in the new `SecurityEventsDropped` and in `LostBefore`), until one of them ends. The associations open at that moment may add one lane each. Who notices: servers whose observer does not return, or is slower than its peers reconnect. Migration: return at once; watch `ObservationsDropped`.
+- **GoEna or SvEna is refused while application code holds an earlier publisher.** Before: each time a client set GoEna or SvEna to false and true again a new publisher started, also when a `Transport.Send`, `Source`, `Clock` or `Metrics` call of the one before had not returned. Now: the enable is answered temporarily-unavailable while such a call, abandoned after 5 s, still runs, and while 4 earlier publishers are closing. Who notices: servers on a `Transport` that blocks, and clients that toggle GoEna or SvEna faster than their publishers close. Migration: write it again later.
+- **GOOSE and SV `Metrics` are called from two goroutines.** The calls that report an anomaly, `FrameDropped` (except the reason `filtered`) and `Event` (GOOSE: of a kind other than `EventMessage`), have a queue of `ObservationQueue` calls and a goroutine of their own. Before: one queue and one goroutine for all, so frames as usual, or a method that blocked, took the place of anomalies. Now: no order between the two, and they can overlap. Who notices: a `Metrics` that keeps state without a lock. Migration: guard it.
+- **`rsession`: `OnReject` and the `Logger` have a queue and a goroutine each.** Before: one of 256 for both, so a `slog.Handler` that blocked withheld every refusal from `OnReject`. Now: 256 each, no order between them. `Stats.EventsDropped` is the sum of the new `RejectionsDropped` and `LogRecordsDropped`. Who notices: programs whose `OnReject` and `slog.Handler` share state without a lock. Migration: guard it.
+- **The bounds of go-mms v1.27.0 reach go-iec61850.** Before (v1.26.0): none of these was bounded so. Now: one source has at most `MMS.MaxAssociationsPerSource` and 8 more connections (at most half of `MMS.MaxAssociations`, and between 8 and 64) that have not sent their association request, and a further one is closed without being read; with every place of `MMS.MaxAssociations` held by `Authorizer` or `Transport` calls that do not return, a connection is closed unread instead of being refused with an AARE; an `iso.Listener` handshakes and lingers with at most 128 connections together, and has a queue and a goroutine each for its log records and security events; `Close` of an `iso` transport under TLS takes at most about 500 ms; on the client, the `ConnectionClosed` observation waits for the others at most 1 s; a panic of a custom `Transport` ends its association, not the process. Who notices: servers whose clients open many connections without associating, and applications whose callbacks or custom `Transport` do not return. Migration: see go-mms docs/upgrading.md (To v1.27.0).
+
+**Migration.** An `Authorizer` that needs longer sets `AuthorizeTimeout`, up to 1 min, and bounds its own remote calls within it. Read the new `ServerStats` and `PublisherState` fields with the others. See [docs/upgrading.md](docs/upgrading.md#v1370-authorize-bounded-at-every-decision-close-counts-what-it-stops-waiting-for-publishers-drain-on-close).
+
+### Fixed
+
+- **`Server.Close` and `Shutdown` counted nowhere the application code they stopped waiting for.** A control task that ignored its context, a `SettingGroupHandler` callback, a `ReportBuffer`, a GOOSE or SV `Transport`, `Source` or `Clock` that had not returned when the bound of `Close` (5 s) or the context of `Shutdown` ended was abandoned and, at most, logged; the report and publishing engines left a goroutine of the library waiting for it. Each is now counted once in `ServerStats` (`ControlTasksAbandoned`, `SettingGroupCallbacksAbandoned`, `ReportBufferCallsAbandoned`, `PublisherCallsAbandoned`) and in the matching `*Running` field until it returns, and logged once at Warn; no goroutine of the library waits for it. A call of `ServerOptions.Clock` in progress is waited for within the same bound and counted in `ClockCallsAbandoned` when it has not returned.
+- **The subscribers' `Close` did not wait for a call of `SubscriberConfig.Now`.** `goose.Subscriber.Close` and `sv.Subscriber.Close` now wait for it within their bound and count it in `SubscriberCounters.ClockAbandoned` (and `ClockAbandonedRunning`) when they stop waiting.
+
+- **A client could make a control run a further check each time it cancelled a time activated operate.** A `Cancel` while `CheckInterlock` or `CheckSynchro` ran freed the control, but did not end the context of `CheckInterlock`, and the next operate started another check beside it. Now `Cancel` ends the context of the checks, a further Operate on the control is refused with command-already-in-execution until they returned, and one that has not returned after 1 s is counted in `ControlTasksAbandoned`.
+- **A control could operate after `Close` or `Shutdown` had returned.** When `CheckInterlock` or `CheckSynchro` returned nil after the server had stopped waiting for it, `OnOperate` was called; `OnExecute` was called in the same way after a late `OnOperate`. Now such an operate is refused and neither is called. A result of `OnExecute` that came after `Close` could still send a CommandTermination to an association that stayed open, and select an operate-many control again; now it does neither.
+- **A `Cancel` could be answered positively and the operate still be carried out.** This happened when `operTm` passed while the `Authorizer` or `OnCancel` decided the `Cancel`. Now a positive answer means that the operate does not run: its checks are ended as well. A `Cancel` decided after the operate entered its execution is refused with command-already-in-execution.
+- **`Close` and `Shutdown` counted engines as abandoned that nothing held**, after a control task or a `ReportBuffer` had used up their bound. All engines are now told to stop before one is waited for, and have 100 ms when the bound has passed before, so `Close` and `Shutdown` can take 100 ms longer than it.
+- **`rsession`: a `slog.Handler` that panicked could end the process.** The transport logged the recovered panic of a callback through the same handler, outside the recover. The handler now runs under a recover on a goroutine of its own, counted in `CallbacksRecovered`.
+- **`ListenAndServe` waited for the `Close` of a connection it refused.** A transport whose `Close` did not return held the accept loop. It is now closed on a goroutine of its own; at most `MaxConnections` run (`ServerStats.RefusedClosesRunning`), and at that bound nothing is accepted until one returns.
+- **GOOSE: messages that nobody read took the place of anomalies in a subscription's event queue.** The queue has 32 places beyond `QueueSize` that `EventMessage` never takes (`cap(Subscription.Events())` is 32 more), and `Supervision.DroppedAnomalies` counts the other events lost.
+
+### Added
+
+- `ServerStats.SecurityEventsDropped`, `ServerStats.RefusedClosesRunning`; `ObservationStats.SecurityDropped` and `AbandonedRunning` (`goose`, `sv`); `goose.Supervision.DroppedAnomalies`; `rsession.Stats.RejectionsDropped` and `LogRecordsDropped`.
+- `ServerOptions.AuthorizeTimeout`, `DefaultAuthorizeTimeout`, `MaxAuthorizeTimeout`, `ErrDecisionTimedOut`.
+- `ServerStats`: `AuthorizerAbandoned`, `AuthorizerAbandonedRunning`, `AuthorizerLate`, `AuthorizerNotCalled`; `ControlTasksAbandoned`, `SettingGroupCallbacksAbandoned`, `ReportBufferCallsAbandoned`, `PublisherCallsAbandoned`, `ClockCallsAbandoned`, each with `*Running`.
+- `goose.Publisher.CloseContext`, `sv.Publisher.CloseContext`; `PublisherState.SendAbandoned`, `SendAbandonedRunning`, `ClockAbandoned`, `ClockAbandonedRunning` (`goose`, `sv`); `SubscriberCounters.ClockAbandoned`, `ClockAbandonedRunning` (`goose`, `sv`).
+
+### Changed
+
+- **Dependency: go-mms v1.27.0** (from v1.26.0). What of it reaches go-iec61850 is under Breaking.
+- internal/oncall recognises its trampolines by the entry address of the frame's function (`runtime.Frame.Entry`) instead of the function's name; two kinds are added for the clock readings and the SV publisher's `Run`.
+
+### Corrections to the v1.34.1 notes
+
+- v1.34.1 fixed [GHSA-m4g8-52pf-mmqp](https://github.com/otfabric/go-iec61850/security/advisories/GHSA-m4g8-52pf-mmqp) (published after the release); its notes did not name it. As a security fix it changed behaviour in a patch release, listed under Fixed only; this is its Breaking entry. **A lower stNum with an equal `T` is out of order.** Before (v1.34.0): a frame whose stNum went back to 0 or 1, with a `T` not older than that of the last accepted state, was a restart and was delivered as a new state. Now (v1.34.1): it is a restart only when its `T` is after that of the last accepted state, and otherwise out of order (`EventOutOfOrder`, not delivered); the `T` of a new state is at least the `T` before plus 2^-24 s. Who notices: subscribers of a publisher that restarts with an equal `T`, whose states are out of order (from v1.37.0 the stream times out first and its next frame is a restart, see Breaking), and readers of `T` who compare it with the clock to better than 2^-24 s.
+
+### Corrections to the v1.33.0 notes
+
+- The changes listed under Changed said before and now; who notices: (a) `goose.Subscription.CloseContext` waits for the `Handler` at most 5 s whatever its context: programs that passed a longer context to wait for a slow `Handler`; (b) a `Close`, `Flush` or `Shutdown` called from a callback of another instance of the same kind no longer waits: programs that close one subscription, lane or server from the callback of another and relied on the wait (they see `CloseAbandoned`, `ObservationsAbandoned` or `ConnectionsAbandoned` instead); (c) control results by report watches: programs whose report callback blocks while a control waits for its LastApplError or its CommandTermination, which now arrive (before, they waited behind the callback).
+
+### Documentation
+
+- `Authorizer`, `ServerOptions.AuthorizeTimeout`, `ServerStats`, `Server.Close`, `Server.Shutdown`, `goose.Publisher.Close`, `sv.Publisher.Close`, `EventOutOfOrder`, `EventRestart`; API.md, ERRORS.md (`ErrDecisionTimedOut`), OBSERVABILITY.md (counters), SECURITY.md (decision points, the Authorizer bound), GOOSE.md (supervision), KNOWN_LIMITATIONS.md (a publisher's `T` across a restart), TESTING.md (C1, C11; C12 no longer cites a test removed in v1.33.0), docs/upgrading.md: v1.37.0. docs/api regenerated.
+
+### Testing
+
+- `TestAuthorizer_BoundedAtEveryDecisionPoint` (synctest; an MMS service, a Read, an Operate): a decision that does not return refuses at 5 s; counted abandoned and running, the association's next Read refused without a call, then counted late and asked again once it returned. `TestAuthorizer_TimeoutOption`, `TestNewServer_AuthorizeTimeoutRange`, `TestAuthorizer_GoexitAndPanicOnItsGoroutine`, `TestAuthorizer_TimeoutReasons`.
+- `TestServerClose_CountsAbandonedPublisherSend` (GOOSE, SV), `TestServerClose_CountsAbandonedReportBuffer`, `TestServerClose_CountsAbandonedControlTask`, `TestServerClose_CountsAbandonedSettingGroupCallback`, `TestServerClose_CountsAbandonedClockCall` (synctest): counted once with a running count until the call returns, one Warn record, no goroutine of the library waiting.
+- `TestPublisherClose_CountsAbandonedCalls`, `TestPublisherClose_ObservationsBounded`, `TestSubscriberClose_CountsAbandonedNow` (`goose`, `sv`); `TestPublisherClose_SendsQueuedFrames`, `TestPublisherCloseContext_FromSend`, `TestPublisherCloseContext_Context` (`goose`); `TestPublisherCloseContext_FromOwnSend`, `TestPublisherCloseContext_FromAnotherSend` (`sv`).
+- `TestSupervision_RejectedFramesLetTheStreamTimeOut` (synctest): a publisher that restarts with an equal or an earlier `T` and retransmits: its frames are out of order while timeAllowedToLive runs, the stream times out at it, and the next frame is a restart. `TestSupervision_LowerNumbersWithinTimeAllowedToLive`, `TestSupervision_SameStNumAfterTimeout`. The `TestStateOrder_*` tests of v1.34.1 pass unchanged.
+- Capacity across reconnects and re-enables (synctest): `TestAuthorizer_AbandonedAcrossReconnectsBounded`, `TestAuthorizer_AbandonedCallsPerSource`, `TestObserverLanes_AcrossReconnectsBounded`, `TestControlBlock_ToggleWithHeldSendBounded`, `TestControlBlock_FastToggleBounded`, `TestListenAndServe_RefusedTransportCloseHeld`, `TestAuthorizer_ConcurrentAssociationsShareBounded`, `TestControl_CancelledCheckHeldOnce`, `TestControl_CancelEndsTheCheckContext`, `TestClosingPublishers_AbandonedWhileClosing`, `TestServerClose_HealthyEnginesNotCounted`, `TestServerClose_HeldReportEngineHealthySV`, `TestControl_LateCheckAfterCloseDoesNotOperate`, `TestControl_LateOnOperateAfterCloseDoesNotExecute`, `TestControl_LateExecuteAfterCloseIsDiscarded`, `TestControl_LateSelectAndCancelAfterClose`, `TestControl_SynchroWaitOverCloseStartsNoCheck`, `TestControl_CancelDecidedAcrossOperTm`; `TestObserver_ReconnectWhileItWorksLosesNothing`, `TestObserverLane_TakesAgainAfterTheObserverReturned`.
+- Security-event capacity: `TestSecurityEvents_FloodBoundedAndCounted`; `TestObserver_OrdinaryCallsDoNotHoldAnomalies`, `TestObserver_AnomalyFloodBoundedAndCounted` (`goose`, `sv`), `TestSubscription_MessagesLeaveRoomForAnomalies` (`goose`); `TestReceive_BlockedLoggerDoesNotHoldRefusals`, `TestReceive_RefusalFloodBoundedAndCounted`, `TestReceive_PanickingLogger` (`rsession`).
+- internal: `TestSamplerWait_*`, `TestLane_CloseCountsTheCallInProgress`, `TestLane_CloseFromAnotherLaneCountsTheCall`, `TestLane_AbandonedCallGoexit`, `TestGoroutineGroup_CountsOnce`, `TestBackgroundTasks_StopCountsOnce`.
+
+---
+
+## v1.36.0
+
+**Date:** 2026-12-09
+**Previous release:** v1.35.0
+
+Bumps go-mms to v1.26.0, which bounds the server's wait for a transport's `Close`. A minor release under otfabric/engineering ADR-0021: `Server.Shutdown` passes its context to go-mms `Server.Shutdown`, so when it returns, and what `Server.MMS().Abandoned()` counts, change for go-iec61850 servers too. No exported identifier of go-iec61850 is added or changed.
+
+### Breaking
+
+- **The MMS part of `Server.Shutdown` returns by its bound** (go-mms v1.26.0). Before: go-mms gave each association's ABRT a second of its own, also after the bound (the earlier of the context and `MMS.DrainTimeout`), and then waited for the transport's `Close` without a bound, so a transport whose `Close` did not return held `Shutdown` until its own 5 s budget ended. Now: the ABRT and the wait for the `Close` take at most 1 s and end with the bound; an association still handling a request when the bound ends is closed without an ABRT, and a `Close` that has not returned is abandoned and counted in `Server.MMS().Abandoned()` (and `AbandonedRunning()` until it returns). Who notices: servers whose `Shutdown` ends at its bound with a request still running (that client sees the connection close instead of an ABRT), and servers that `Serve` a transport of their own whose `Close` blocks. Migration: none; watch `Server.MMS().Abandoned()` and `AbandonedRunning()`.
+- **A failed or cut write, and `mms.ServerConn.Abort`, wait for a transport's `Close` at most 1 s after it started** (go-mms v1.26.0); one that has not returned then is counted in `Server.MMS().Abandoned()`. Before: they waited for it without a bound. Who notices: servers on a transport of their own whose `Close` blocks. Migration: make `Close` return.
+- **A transport `Send` that returns when its context ends is no longer counted as abandoned** (go-mms v1.26.0): its context ends 20 ms (or half the time left) before the write's bound. Who notices: monitoring of `Server.MMS().Abandoned()`, which write timeouts on `iso.Listener` connections no longer raise. Migration: none.
+
+### Changed
+
+- **Dependency: go-mms v1.26.0** (from v1.25.0). See go-mms RELEASE.md v1.26.0 and its docs/upgrading.md (To v1.26.0).
+
+### Documentation
+
+- docs/upgrading.md: v1.36.0.
 
 ---
 

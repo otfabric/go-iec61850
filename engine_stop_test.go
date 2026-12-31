@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,20 +17,27 @@ import (
 	"github.com/otfabric/go-mms"
 )
 
+// gatedSVTransport holds its first Send at the gate, so one of the
+// streams that share it; the others go on.
 type gatedSVTransport struct {
 	sv.Transport
-	g *hookGate
+	g    *hookGate
+	held atomic.Bool
 }
 
-func (t gatedSVTransport) Send(b []byte) error {
-	t.g.pass()
+func (t *gatedSVTransport) Send(b []byte) error {
+	if t.held.CompareAndSwap(false, true) {
+		t.g.pass()
+	}
 	return t.Transport.Send(b)
 }
 
 // C11 (N1): an SV transport that does not return holds Close only within
 // its bound: close stops waiting for the SV publishers when its context
-// ends, logs it and returns the context's error (before v1.32.0 Close
-// waited for the publisher without a bound).
+// ends, counts and logs the one that is held (not the other stream of the
+// server) and returns the context's error (before
+// v1.32.0 Close waited for the publisher without a bound; before v1.37.0
+// it was logged only).
 func TestServerClose_BlockedSVTransportBounded(t *testing.T) {
 	g := newHookGate()
 	defer g.open()
@@ -42,7 +50,7 @@ func TestServerClose_BlockedSVTransportBounded(t *testing.T) {
 		return logged.Write(p)
 	}), nil))
 	g.armed.Store(true)
-	if _, err := h.srv.EnableSV(SVOptions{Transport: gatedSVTransport{Transport: sv.NewHub().NewPort(sv.MAC{}), g: g}}); err != nil {
+	if _, err := h.srv.EnableSV(SVOptions{Transport: &gatedSVTransport{Transport: sv.NewHub().NewPort(sv.MAC{}), g: g}}); err != nil {
 		t.Fatal(err)
 	}
 	g.waitEntered(t)
@@ -54,8 +62,11 @@ func TestServerClose_BlockedSVTransportBounded(t *testing.T) {
 	mu.Lock()
 	out := logged.String()
 	mu.Unlock()
-	if !strings.Contains(out, "close stopped waiting for the publishers") || !strings.Contains(out, "engine=SV") {
-		t.Errorf("log lacks the abandoned SV publishers:\n%s", out)
+	if strings.Count(out, "SV publisher closed without waiting for its Transport or Source") != 1 {
+		t.Errorf("log lacks one record of the abandoned SV publisher:\n%s", out)
+	}
+	if st := h.srv.Stats(); st.PublisherCallsAbandoned != 1 || st.PublisherCallsAbandonedRunning != 1 {
+		t.Errorf("PublisherCallsAbandoned = %d, running %d; want 1 and 1", st.PublisherCallsAbandoned, st.PublisherCallsAbandonedRunning)
 	}
 }
 

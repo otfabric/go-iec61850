@@ -53,17 +53,33 @@ type rProfile struct {
 	version uint16
 	mac     rsession.MACAlgorithm
 	flag    string
+	// inclusive: the Go publisher sends the inclusive APDU length
+	// (rsession.Config.InclusiveAPDULength).
+	inclusive bool
+}
+
+// publisherProfiles are the profiles of a Go publisher: rProfiles with
+// each form of the APDU length.
+func publisherProfiles() []rProfile {
+	var out []rProfile
+	for _, p := range rProfiles {
+		out = append(out, p)
+		p.name += "-inclusive-length"
+		p.inclusive = true
+		out = append(out, p)
+	}
+	return out
 }
 
 // rProfiles are the profiles every test runs: both session protocol
 // versions with each HMAC.
 var rProfiles = []rProfile{
-	{"v1-hmac-sha256-80", 1, rsession.MACHMACSHA256_80, "hmac-sha256-80"},
-	{"v1-hmac-sha256-128", 1, rsession.MACHMACSHA256_128, "hmac-sha256-128"},
-	{"v1-hmac-sha256-256", 1, rsession.MACHMACSHA256_256, "hmac-sha256-256"},
-	{"v2-hmac-sha256-80", 2, rsession.MACHMACSHA256_80, "hmac-sha256-80"},
-	{"v2-hmac-sha256-128", 2, rsession.MACHMACSHA256_128, "hmac-sha256-128"},
-	{"v2-hmac-sha256-256", 2, rsession.MACHMACSHA256_256, "hmac-sha256-256"},
+	{"v1-hmac-sha256-80", 1, rsession.MACHMACSHA256_80, "hmac-sha256-80", false},
+	{"v1-hmac-sha256-128", 1, rsession.MACHMACSHA256_128, "hmac-sha256-128", false},
+	{"v1-hmac-sha256-256", 1, rsession.MACHMACSHA256_256, "hmac-sha256-256", false},
+	{"v2-hmac-sha256-80", 2, rsession.MACHMACSHA256_80, "hmac-sha256-80", false},
+	{"v2-hmac-sha256-128", 2, rsession.MACHMACSHA256_128, "hmac-sha256-128", false},
+	{"v2-hmac-sha256-256", 2, rsession.MACHMACSHA256_256, "hmac-sha256-256", false},
 }
 
 // rOutcome is what a direction does with a profile.
@@ -107,7 +123,7 @@ func rExpectation(stack, dir string, p rProfile) rExpect {
 	if stack != "libiec61850" {
 		return rExpect{}
 	}
-	// libiec61850 at the pinned revision (6e265c5), src/r_session/r_session.c.
+	// libiec61850 at the pinned revision (v1.6.3, 852d5ec), src/r_session/r_session.c.
 	switch dir {
 	case peerToGo:
 		switch {
@@ -116,11 +132,12 @@ func rExpectation(stack, dir string, p rProfile) rExpect {
 		case p.mac == rsession.MACHMACSHA256_80:
 			return rExpect{outcome: rRefusedByGo, refusal: "AuthFailed",
 				why: "the encoder writes no signature for HMAC-SHA256-80"}
-		case p.mac == rsession.MACHMACSHA256_256:
-			return rExpect{outcome: rRefusedByGo, refusal: "Malformed",
-				why: "the encoder writes a length octet of 16 before the 32-octet HMAC-SHA256-256 MAC"}
 		}
 	case goToPeer:
+		if !p.inclusive {
+			return rExpect{outcome: rRefusedByPeer, refusal: "malformed",
+				why: "the decoder takes only an APDU length that counts its own two octets"}
+		}
 		if p.mac == rsession.MACHMACSHA256_80 {
 			return rExpect{outcome: rRefusedByPeer, refusal: "authentication",
 				why: "the decoder supports no HMAC-SHA256-80 (unsupported signature algorithm)"}
@@ -428,9 +445,9 @@ func (a *rAdapter) expectReject(t *testing.T, reason string) {
 }
 
 // openRSender opens a Go sender to addr.
-func openRSender(t *testing.T, si rsession.SessionID, addr netip.AddrPort, keys rsession.KeyProvider, version uint16) *rsession.Transport {
+func openRSender(t *testing.T, si rsession.SessionID, addr netip.AddrPort, keys rsession.KeyProvider, p rProfile) *rsession.Transport {
 	t.Helper()
-	tr, err := rsession.Open(rsession.Config{SI: si, RemoteAddr: addr, Keys: keys, Version: version})
+	tr, err := rsession.Open(rsession.Config{SI: si, RemoteAddr: addr, Keys: keys, Version: p.version, InclusiveAPDULength: p.inclusive})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +499,7 @@ func TestRGOOSE_GoPublisher(t *testing.T) {
 	stacks := routableStacks(t)
 	fix := loadGooseFixture(t)
 	for _, st := range stacks {
-		for _, p := range rProfiles {
+		for _, p := range publisherProfiles() {
 			t.Run(st.name+"/"+p.name, func(t *testing.T) {
 				e := rExpectation(st.name, goToPeer, p)
 				if e.why != "" {
@@ -491,7 +508,7 @@ func TestRGOOSE_GoPublisher(t *testing.T) {
 				cb, fx := fix.controlBlock(t, "gcbAll")
 				sub := startRAdapter(t, st, "goose", "subscriber", p.flag, p.version, "--app-id", fx.AppID, "--gocb-ref", fx.GocbRef)
 				ring := rRing(t, p.mac)
-				tr := openRSender(t, rsession.SIGOOSE, sub.addr, ring, p.version)
+				tr := openRSender(t, rsession.SIGOOSE, sub.addr, ring, p)
 
 				pc, err := cb.PublisherConfig()
 				if err != nil {
@@ -565,7 +582,7 @@ func TestRGOOSE_GoPublisher(t *testing.T) {
 				}
 				spdu := func(n uint32, key *rsession.Key) []byte {
 					t.Helper()
-					b, err := rsession.Encode(&rsession.SPDU{SI: rsession.SIGOOSE, Version: p.version, Number: n,
+					b, err := rsession.Encode(&rsession.SPDU{SI: rsession.SIGOOSE, Version: p.version, Number: n, InclusiveAPDULength: p.inclusive,
 						Payloads: []rsession.Payload{{Type: rsession.PayloadGOOSE, AppID: cb.AppID, APDU: frame[14+8:]}}}, key)
 					if err != nil {
 						t.Fatal(err)
@@ -743,7 +760,7 @@ func TestRSV_GoPublisher(t *testing.T) {
 	stacks := routableStacks(t)
 	fix := loadSVFixture(t)
 	for _, st := range stacks {
-		for _, p := range rProfiles {
+		for _, p := range publisherProfiles() {
 			t.Run(st.name+"/"+p.name, func(t *testing.T) {
 				e := rExpectation(st.name, goToPeer, p)
 				if e.outcome != rPass { // noReplay: this test sends no replay
@@ -753,7 +770,7 @@ func TestRSV_GoPublisher(t *testing.T) {
 				every := fx.SamplesPerSecond / 10
 				sub := startRAdapter(t, st, "sv", "subscriber", p.flag, p.version,
 					"--app-id", fx.AppID, "--sample-every", strconv.Itoa(every))
-				tr := openRSender(t, rsession.SISV, sub.addr, rRing(t, p.mac), p.version)
+				tr := openRSender(t, rsession.SISV, sub.addr, rRing(t, p.mac), p)
 				pc, err := cb.PublisherConfig()
 				if err != nil {
 					t.Fatal(err)

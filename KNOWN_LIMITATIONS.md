@@ -85,7 +85,9 @@ from a peer stack is listed in [INTEROP.md](INTEROP.md) and
     yet applied when the process ends are lost, entries created while
     `ServerOptions.ReportBufferStage` changes wait are lost (BufOvfl),
     and the engine keeps the ID, time and GI flag of every entry the
-    buffer holds in memory.
+    buffer holds in memory. When a call held over `Close` returns, the
+    changes staged before are still applied, with further calls of the
+    buffer.
   - BufTm treats FC=MX members like FC=ST: a second change of a member
     within BufTm sends the pending report. The alternative the standard
     allows for MX, replacing the value in the pending report, is not
@@ -210,7 +212,14 @@ from a peer stack is listed in [INTEROP.md](INTEROP.md) and
   any station can send. The subscriber's checks (stNum, sqNum, confRev,
   timeAllowedToLive, simulation, the stream filters) are reported as
   events and counters (OBSERVABILITY.md); they detect inconsistency, not
-  a forged sender. A publisher whose `Clock` or transport calls
+  a forged sender. A publisher's `T` must not go back across a restart
+  (IEC 61850-7-2 18.2.3.5: T changes with each new state): while the
+  timeAllowedToLive of the last accepted frame runs, a lower stNum is a
+  restart only with a later `T`, so the states of a publisher whose clock
+  restarted at the same or an earlier time are out of order, not
+  delivered, until the stream times out (`EventTimeout`); its next frame
+  is then a restart (since v1.37.0; before, they stayed out of order
+  until stNum passed the last accepted one). A publisher whose `Clock` or transport calls
   `runtime.Goexit` stops and is closed; its control block's GoEna or
   SvEna stays as it was.
 - **No layer-2 IEC 62351-6 security (open, to do)** — layer-2 GOOSE and SV frames are
@@ -235,12 +244,13 @@ from a peer stack is listed in [INTEROP.md](INTEROP.md) and
   it, since 90-5 itself was not available. `interop/rsession_test.go`
   exchanges it with dscsystems/go-iec61850 (both directions, GOOSE and
   SV, versions 1 and 2, the three HMACs) and libiec61850 against the
-  pinned iec61850-interop v1.6.1 images in CI. libiec61850 at the pinned
-  revision interoperates only with HMAC-SHA256-128 and -256 towards it and
-  version 2 HMAC-SHA256-128 from it: it sends version 2 only, no
-  HMAC-SHA256-80 signature, an HMAC-SHA256-256 signature length of 16
-  (refused here as malformed), and an APDU length two octets too long
-  (accepted here on the last element only); see COMPATIBILITY.md⁹. A restarted publisher's SPDUs are
+  pinned iec61850-interop v1.8.1 images in CI. libiec61850 v1.6.3
+  interoperates only with HMAC-SHA256-128 and -256, towards it with
+  `Config.InclusiveAPDULength` set and from it in version 2: it refuses an
+  APDU length that does not count its own two octets, which is what
+  `rsession` sends by default and all that libiec61850 up to 1.6.2 takes,
+  so one publisher cannot serve both; it sends version 2 only and no
+  HMAC-SHA256-80 signature; see COMPATIBILITY.md⁹. A restarted publisher's SPDUs are
   refused as replays until the key changes, unless `ReplayResetAfter` or
   `InitialSPDUNumber` is used. The replay windows are kept in memory: a
   receiver that restarts starts each stream's window at the first SPDU of

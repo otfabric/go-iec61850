@@ -7,13 +7,14 @@
 // The goroutines that run application code and that a Close, Flush,
 // Shutdown or Wait waits for (an observation lane, a callback queue, the
 // SV OnASDU and GOOSE Handler goroutines, the connection goroutines of
-// ListenAndServe, the background tasks of controls) run their work
-// through Run. Run calls it from a trampoline of the goroutine's kind,
+// ListenAndServe, the background tasks of controls, the reading of a clock
+// sampler, the Run of an SV publisher) run their work through Run. Run calls it from a trampoline of the goroutine's kind,
 // a function that is never inlined, so that the trampoline's frame is on
 // the goroutine's stack while the work runs. Self walks the stack of the
 // calling goroutine with runtime.Callers and runtime.CallersFrames,
-// until the stack is exhausted, and compares the functions of its frames
-// with the trampoline.
+// until the stack is exhausted, and compares the entry address of each
+// frame's function with the trampoline's (since v1.37.0; before, their
+// names).
 //
 // A frame identifies the kind, not the instance: two lanes delivering at
 // the same time both run in the lane trampoline. Run therefore also
@@ -48,6 +49,8 @@ const (
 	Handler             // goose Handler goroutine
 	Conn                // connection goroutine of Server.ListenAndServe
 	Task                // background task of a control
+	Clock               // internal/stamp reading of a clock
+	Publish             // sv Publisher.Run
 	kinds
 )
 
@@ -90,6 +93,10 @@ func Run(k Kind, g *Group, fn func()) {
 		runHandler(fn)
 	case Conn:
 		runConn(fn)
+	case Clock:
+		runClock(fn)
+	case Publish:
+		runPublish(fn)
 	default: // Task: another kind panicked indexing active
 		runTask(fn)
 	}
@@ -116,19 +123,26 @@ func runConn(fn func()) { fn() }
 //go:noinline
 func runTask(fn func()) { fn() }
 
-// trampoline holds the function name of each kind's trampoline.
-var trampoline = [kinds]string{
-	Lane:    funcName(runLane),
-	Queue:   funcName(runQueue),
-	ASDU:    funcName(runASDU),
-	Handler: funcName(runHandler),
-	Conn:    funcName(runConn),
-	Task:    funcName(runTask),
+//go:noinline
+func runClock(fn func()) { fn() }
+
+//go:noinline
+func runPublish(fn func()) { fn() }
+
+// trampoline holds the entry address of each kind's trampoline: the
+// Entry of its frames.
+var trampoline = [kinds]uintptr{
+	Lane:    entry(runLane),
+	Queue:   entry(runQueue),
+	ASDU:    entry(runASDU),
+	Handler: entry(runHandler),
+	Conn:    entry(runConn),
+	Task:    entry(runTask),
+	Clock:   entry(runClock),
+	Publish: entry(runPublish),
 }
 
-func funcName(f func(func())) string {
-	return runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name()
-}
+func entry(f func(func())) uintptr { return reflect.ValueOf(f).Pointer() }
 
 // Where says how the calling goroutine relates to a Group.
 type Where uint8
@@ -166,7 +180,7 @@ func Self(k Kind, g *Group) Where {
 // On reports whether the calling goroutine runs inside Run(k, ...), of
 // any group. It walks the whole stack.
 func On(k Kind) bool {
-	name := trampoline[k]
+	pc := trampoline[k]
 	var small [64]uintptr
 	pcs := small[:]
 	for {
@@ -180,7 +194,7 @@ func On(k Kind) bool {
 	frames := runtime.CallersFrames(pcs)
 	for {
 		f, more := frames.Next()
-		if f.Function == name {
+		if f.Entry == pc {
 			return true
 		}
 		if !more {
@@ -195,7 +209,8 @@ func On(k Kind) bool {
 const Bound = 5 * time.Second
 
 // Wait waits until done is closed, ctx is done or Bound has passed, and
-// returns nil, ctx's error or context.DeadlineExceeded.
+// returns nil, ctx's error or context.DeadlineExceeded. It returns nil
+// when done is closed, also for a ctx that has ended.
 func Wait(ctx context.Context, done <-chan struct{}) error {
 	_, err := WaitBound(ctx, done)
 	return err
@@ -214,7 +229,13 @@ func WaitBound(ctx context.Context, done <-chan struct{}) (atBound bool, err err
 	case <-done:
 		return false, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		// A ctx that had ended before does not hide that done is closed.
+		select {
+		case <-done:
+			return false, nil
+		default:
+			return false, ctx.Err()
+		}
 	case <-t.C:
 		d, ok := ctx.Deadline()
 		return !ok || d.After(limit), context.DeadlineExceeded

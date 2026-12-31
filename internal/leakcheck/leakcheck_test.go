@@ -19,9 +19,11 @@ func TestLeaked_FindsGoroutineStartedAfterSnapshot(t *testing.T) {
 	base := Take()
 	release := make(chan struct{})
 	done := make(chan struct{})
+	var started sync.WaitGroup
+	started.Add(1)
 	go func() {
 		defer close(done)
-		parkedForLeakcheckTest(release)
+		parkedForLeakcheckTest(&started, release)
 	}()
 	// The goroutine is reported from its start; its state is read until
 	// it has reached the channel receive.
@@ -212,8 +214,10 @@ func TestIgnored(t *testing.T) {
 }
 
 // parkedForLeakcheckTest blocks until release is closed; its name marks
-// the goroutine in stack dumps.
-func parkedForLeakcheckTest(release <-chan struct{}) {
+// the goroutine in stack dumps. started is done inside it, so that a dump
+// taken after started.Wait always has the name.
+func parkedForLeakcheckTest(started *sync.WaitGroup, release <-chan struct{}) {
+	started.Done()
 	<-release
 }
 
@@ -223,8 +227,7 @@ func startParked(release <-chan struct{}) {
 	var started sync.WaitGroup
 	started.Add(1)
 	go func() {
-		started.Done()
-		parkedForLeakcheckTest(release)
+		parkedForLeakcheckTest(&started, release)
 	}()
 	started.Wait()
 }

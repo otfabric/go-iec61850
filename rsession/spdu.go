@@ -57,7 +57,9 @@ const (
 	elementHdr   = 6    // payload type, simulation, APPID, APDU length
 	fixedHdr     = 16   // up to and including the version field
 	secInfoV1    = 12   // TimeOfCurrentKey, TimeToNextKey, algorithms, key ID
-	secInfoV2    = 11   // TimeOfCurrentKey, TimeToNextKey, key ID, IV length
+	// apduLengthField is what the inclusive form of the APDU length adds.
+	apduLengthField = 2
+	secInfoV2       = 11 // TimeOfCurrentKey, TimeToNextKey, key ID, IV length
 )
 
 // MaxSPDUSize is the largest SPDU encoded or decoded: the largest UDP
@@ -105,6 +107,13 @@ type SPDU struct {
 	// Payloads are the APDUs carried.
 	Payloads []Payload
 
+	// InclusiveAPDULength says that the APDU length of every payload
+	// element counts its own two octets besides the APDU. Encode writes
+	// that form when it is set and the length of the APDU alone
+	// otherwise; Decode reads both and reports the one it found. See
+	// [Config.InclusiveAPDULength].
+	InclusiveAPDULength bool
+
 	// Length is the SPDU length field as decoded. It is not checked:
 	// implementations disagree on what it counts (docs/adr/0001).
 	Length uint32
@@ -135,7 +144,8 @@ func Encode(s *SPDU, key *Key) ([]byte, error) { return AppendSPDU(nil, s, key) 
 //
 // The session header length counts the octets after it to the end of the
 // security information; the SPDU length counts the octets after it to the
-// end of the SPDU. The MAC covers everything before its tag.
+// end of the SPDU. The APDU length counts the APDU, and its own two octets
+// too with s.InclusiveAPDULength. The MAC covers everything before its tag.
 func AppendSPDU(dst []byte, s *SPDU, key *Key) ([]byte, error) {
 	if s == nil {
 		return dst, fmt.Errorf("%w: rsession: nil SPDU", ErrInvalidConfig)
@@ -158,9 +168,12 @@ func AppendSPDU(dst []byte, s *SPDU, key *Key) ([]byte, error) {
 	if len(s.IV) > 0xff {
 		return dst, fmt.Errorf("%w: initialisation vector of %d octets", ErrLimitExceeded, len(s.IV))
 	}
-	user := 0
+	user, counted := 0, 0
+	if s.InclusiveAPDULength {
+		counted = apduLengthField
+	}
 	for _, p := range s.Payloads {
-		if len(p.APDU) > 0xffff {
+		if len(p.APDU)+counted > 0xffff {
 			return dst, fmt.Errorf("%w: APDU of %d octets exceeds the 16-bit APDU length", ErrLimitExceeded, len(p.APDU))
 		}
 		user += elementHdr + len(p.APDU)
@@ -207,7 +220,7 @@ func AppendSPDU(dst []byte, s *SPDU, key *Key) ([]byte, error) {
 		}
 		dst = append(dst, byte(p.Type), sim)
 		dst = binary.BigEndian.AppendUint16(dst, p.AppID)
-		dst = binary.BigEndian.AppendUint16(dst, u16(len(p.APDU)))
+		dst = binary.BigEndian.AppendUint16(dst, u16(len(p.APDU)+counted))
 		dst = append(dst, p.APDU...)
 	}
 	if key != nil {
@@ -216,6 +229,22 @@ func AppendSPDU(dst []byte, s *SPDU, key *Key) ([]byte, error) {
 		dst = append(dst, sum...)
 	}
 	return dst, nil
+}
+
+// elementsFill reports whether the payload elements of user fill it exactly
+// when each APDU length counts counted octets more than the APDU.
+func elementsFill(user []byte, counted int) bool {
+	for len(user) > 0 {
+		if len(user) < elementHdr {
+			return false
+		}
+		n := int(binary.BigEndian.Uint16(user[elementHdr-2:])) - counted
+		if n < 0 || n > len(user)-elementHdr {
+			return false
+		}
+		user = user[elementHdr+n:]
+	}
+	return true
 }
 
 // reader reads big-endian fields with bounds checks.
@@ -328,6 +357,15 @@ func Decode(b []byte) (*SPDU, error) {
 		return nil, malformed("payload length", payloadOff, "%d octets, %d left", pl, len(b)-r.pos)
 	}
 	end := r.pos + int(pl)
+	// Implementations disagree on whether the APDU length counts its own
+	// two octets (docs/adr/0001); one SPDU uses one form throughout. The
+	// inclusive form is taken only when the other does not fill the
+	// payload exactly and it does.
+	counted := 0
+	if user := b[r.pos:end]; !elementsFill(user, 0) && elementsFill(user, apduLengthField) {
+		counted = apduLengthField
+		s.InclusiveAPDULength = true
+	}
 	for r.pos < end {
 		if end-r.pos < elementHdr {
 			return nil, malformed("payload element", r.pos, "truncated header")
@@ -342,14 +380,9 @@ func Decode(b []byte) (*SPDU, error) {
 			return nil, malformed("simulation", off+1, "0x%02X", sim)
 		}
 		p.AppID = r.u16()
-		n := int(r.u16())
+		n := int(r.u16()) - counted
 		if n > end-r.pos {
-			// libiec61850 writes the APDU length plus 2; accepted on
-			// the last element, where it is unambiguous.
-			if n != end-r.pos+2 {
-				return nil, malformed("APDU length", off+4, "%d octets, %d left in the payload", n, end-r.pos)
-			}
-			n = end - r.pos
+			return nil, malformed("APDU length", off+4, "%d octets, %d left in the payload", n, end-r.pos)
 		}
 		p.APDU = r.bytes(n)
 		s.Payloads = append(s.Payloads, p)

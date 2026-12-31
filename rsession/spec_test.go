@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -170,15 +171,66 @@ func TestSpec_LibIEC61850Layout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(d.Payloads[0].APDU, tinyGOOSE) || d.Number != 5 {
+	if !bytes.Equal(d.Payloads[0].APDU, tinyGOOSE) || d.Number != 5 || !d.InclusiveAPDULength {
 		t.Fatalf("decoded %+v", d)
 	}
-	// Two more than that is not accepted, nor the +2 on an element
-	// that is not the last.
+	// Two more than that is not accepted.
 	bad := append([]byte{}, b...)
 	bad[36] = 0x09
 	if _, err := Decode(bad); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("APDU length +4: %v", err)
+	}
+}
+
+// TestSpec_APDULengthForms: an SPDU of one, two or three elements is read
+// with APDU lengths that count the APDU alone and with ones that count
+// their own two octets, and is encoded as it was read. An SPDU that mixes
+// the forms is refused.
+func TestSpec_APDULengthForms(t *testing.T) {
+	key := Key{ID: 1, Material: bytes.Repeat([]byte{2}, 32), MAC: MACHMACSHA256_128}
+	ps := []Payload{
+		{Type: PayloadGOOSE, AppID: 1, APDU: tinyGOOSE},
+		{Type: PayloadGOOSE, AppID: 0x0100, Simulation: true, APDU: append([]byte{0x61, 0x05}, 1, 2, 3, 4, 5)},
+		{Type: PayloadSV, AppID: 0x4000, APDU: []byte{0x60, 0x00}},
+	}
+	const lengthAt = 4 + 23 + 4 + 4 // of the first element
+	for n := 1; n <= len(ps); n++ {
+		for _, inclusive := range []bool{false, true} {
+			b, err := Encode(&SPDU{SI: SIGOOSE, Payloads: ps[:n], InclusiveAPDULength: inclusive}, &key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := len(tinyGOOSE)
+			if inclusive {
+				want += 2
+			}
+			if got := int(b[lengthAt])<<8 | int(b[lengthAt+1]); got != want {
+				t.Fatalf("%d elements, inclusive %v: APDU length %d, want %d", n, inclusive, got, want)
+			}
+			d, err := Decode(b)
+			if err != nil {
+				t.Fatalf("%d elements, inclusive %v: %v", n, inclusive, err)
+			}
+			if d.InclusiveAPDULength != inclusive || !reflect.DeepEqual(d.Payloads, ps[:n]) {
+				t.Fatalf("%d elements, inclusive %v: decoded %+v", n, inclusive, d)
+			}
+			if again, err := Encode(d, &key); err != nil || !bytes.Equal(again, b) {
+				t.Fatalf("%d elements, inclusive %v: encoded again % X, %v", n, inclusive, again, err)
+			}
+		}
+	}
+	b, err := Encode(&SPDU{SI: SIGOOSE, Payloads: ps[:2]}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b[lengthAt+elementHdr+len(tinyGOOSE)+1] += 2 // the last element only
+	if _, err := Decode(b); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("mixed forms: %v", err)
+	}
+	// The length field bounds the APDU, two octets sooner when it counts
+	// itself; an APDU of that size does not fit an SPDU either way.
+	if elementsFill([]byte{0x81, 0, 0, 1, 0, 1}, apduLengthField) || elementsFill([]byte{0x81, 0, 0}, 0) {
+		t.Fatal("a length below its own size, or a truncated element, fills the payload")
 	}
 }
 

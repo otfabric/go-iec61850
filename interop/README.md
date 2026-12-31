@@ -46,8 +46,8 @@ IEC61850BEAN_IMAGE=iec61850-interop-iec61850bean:local \
 make interop
 
 # Or using published images
-LIBIEC61850_IMAGE=ghcr.io/otfabric/iec61850-interop-libiec61850:v1.6.1 \
-IEC61850BEAN_IMAGE=ghcr.io/otfabric/iec61850-interop-iec61850bean:v1.6.1 \
+LIBIEC61850_IMAGE=ghcr.io/otfabric/iec61850-interop-libiec61850:v1.8.1 \
+IEC61850BEAN_IMAGE=ghcr.io/otfabric/iec61850-interop-iec61850bean:v1.8.1 \
 make interop
 ```
 
@@ -122,7 +122,7 @@ iec61850-rust:
 protocol over UDP, HMAC-SHA256) against every stack whose image lists
 `"transports":["ethernet","udp"]` in `--capabilities` (iec61850-interop
 contract 1.4, `docs/routable.md`); it skips when none does. Today those
-are the dscsystems and libiec61850 adapters (iec61850-interop v1.6.1,
+are the dscsystems and libiec61850 adapters (iec61850-interop v1.8.1,
 pinned in `.github/workflows/interop.yml`).
 
 UDP needs no shared layer-2 segment and no `CAP_NET_RAW`: an adapter
@@ -138,7 +138,8 @@ gateway). That works the same on a Linux host and on Docker Desktop.
 | `TestRSV_GoSubscriber` | `*-sv-publisher` → `sv.Subscriber` (SCL-validated) | values and update in every 100th sample, no refusals |
 
 Each runs six profiles: session versions 1 and 2, each with
-HMAC-SHA256-80, -128 and -256. What a stack is expected not to do is in
+HMAC-SHA256-80, -128 and -256; the publisher tests run each with both forms
+of the APDU length (`Config.InclusiveAPDULength`). What a stack is expected not to do is in
 `rExpectation`: the subtest asserts that failure (the adapter answers
 unsupported, or every SPDU is refused on the side named, or a replay is
 accepted), so a fix upstream fails it until the table is updated. Their names match the `GOOSE|SV_` filter

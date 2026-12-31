@@ -456,3 +456,45 @@ func multicastInterface(t *testing.T) *net.Interface {
 	t.Skip("no multicast interface with an IPv4 address")
 	return nil
 }
+
+// TestTransportInclusiveAPDULength: Config.InclusiveAPDULength is the form
+// a Transport sends, and either form is received.
+func TestTransportInclusiveAPDULength(t *testing.T) {
+	for _, inclusive := range []bool{false, true} {
+		rx, err := rsession.Open(rsession.Config{SI: rsession.SIGOOSE, LocalAddr: netip.MustParseAddrPort("127.0.0.1:0"), Insecure: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rx.Close() }()
+		raw, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = raw.Close() }()
+		frame := gooseFrame(t)
+		for _, to := range []netip.AddrPort{raw.LocalAddr().(*net.UDPAddr).AddrPort(), rx.LocalAddr()} {
+			tx, err := rsession.Open(rsession.Config{SI: rsession.SIGOOSE, RemoteAddr: to, Insecure: true, InclusiveAPDULength: inclusive})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Close() }()
+			if err := tx.Send(frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		buf := make([]byte, 2048)
+		_ = raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, _, err := raw.ReadFrom(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, err := rsession.Decode(buf[:n]); err != nil || d.InclusiveAPDULength != inclusive {
+			t.Fatalf("inclusive %v: sent %+v, %v", inclusive, d, err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if _, err := rx.Recv(ctx); err != nil {
+			t.Fatalf("inclusive %v: %v", inclusive, err)
+		}
+	}
+}

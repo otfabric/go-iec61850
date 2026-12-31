@@ -62,8 +62,7 @@ const (
 	// maxCachedKeys bounds the keys a transport holds; maxKeyMisses
 	// the key IDs it remembers as not held.
 
-	// eventQueue bounds the refusals and diagnostics waiting for the
-	// observer.
+	// eventQueue bounds the refusals waiting for the observer.
 
 	// keyLifetimes is how many refresh periods a looked-up key is used
 	// for without being confirmed by the provider.
@@ -205,7 +204,7 @@ AppendSPDU appends the wire encoding of s, secured with key (nil for unsecured),
 	{ type(1) simulation(1) APPID(2) APDULength(2) APDU }...
 	85 len MAC                     when secured
 
-The session header length counts the octets after it to the end of the security information; the SPDU length counts the octets after it to the end of the SPDU. The MAC covers everything before its tag.
+The session header length counts the octets after it to the end of the security information; the SPDU length counts the octets after it to the end of the SPDU. The APDU length counts the APDU, and its own two octets too with s.InclusiveAPDULength. The MAC covers everything before its tag.
 
 ### func Encode
 
@@ -315,6 +314,13 @@ type Config struct {
 	// Both are received.
 	Version uint16
 
+	// InclusiveAPDULength sends an APDU length that counts its own two
+	// octets besides the APDU; the default is the length of the APDU
+	// alone. Both forms are received. Receivers differ: libiec61850
+	// 1.6.3 takes the inclusive form only, libiec61850 up to 1.6.2 the
+	// default form only, and dscsystems/go-iec61850 both.
+	InclusiveAPDULength bool
+
 	// InitialSPDUNumber is the number of the first SPDU sent. A
 	// publisher that restarts can continue from a persisted
 	// [Transport.NextSPDUNumber] so that receivers do not take its
@@ -378,8 +384,9 @@ type Config struct {
 	// OnReject, when non-nil, is called with every refused datagram's
 	// sender and the reason, for a security event log. It runs on an
 	// observer goroutine, not the receive goroutine, in the order of the
-	// refusals: refusals wait for it in a bounded queue, and those that
-	// do not fit are counted in Stats.EventsDropped and not reported. A
+	// refusals: 256 refusals wait for it, in a queue that nothing else
+	// shares, and those that do not fit are counted in
+	// Stats.RejectionsDropped and not reported. A
 	// refusal is counted in Stats before it is queued. OnReject may call
 	// [Transport.Close], which does not wait for it.
 	//
@@ -388,10 +395,13 @@ type Config struct {
 	// and counted in Stats.CallbacksRecovered, and the transport goes on.
 	OnReject func(from netip.AddrPort, err error)
 
-	// Logger receives transport diagnostics. Nil disables logging. The
-	// diagnostics of the receive goroutine (the refusals, at debug level,
-	// and receive errors) are logged on the observer goroutine, through
-	// the queue of OnReject.
+	// Logger receives transport diagnostics. Nil disables logging. Its
+	// handler is called on a goroutine of its own, through a queue of 256
+	// records (Stats.LogRecordsDropped): one that does not return holds
+	// back neither the transport nor OnReject, and one that panics is
+	// recovered (since v1.37.0; before, records and refusals shared one
+	// queue and goroutine, and a panic of the handler could end the
+	// process).
 	Logger *slog.Logger
 
 	// Now is not called.
@@ -663,6 +673,13 @@ type SPDU struct {
 	// Payloads are the APDUs carried.
 	Payloads []Payload
 
+	// InclusiveAPDULength says that the APDU length of every payload
+	// element counts its own two octets besides the APDU. Encode writes
+	// that form when it is set and the length of the APDU alone
+	// otherwise; Decode reads both and reports the one it found. See
+	// [Config.InclusiveAPDULength].
+	InclusiveAPDULength bool
+
 	// Length is the SPDU length field as decoded. It is not checked:
 	// implementations disagree on what it counts (docs/adr/0001).
 	Length uint32
@@ -753,10 +770,19 @@ type Stats struct {
 	// UnknownKey.
 	KeyLookupsOverShare uint64
 
-	// EventsDropped counts refusals and diagnostics that were not passed
-	// to OnReject and the Logger because the observer's queue was full.
-	// The refusals are counted all the same.
+	// EventsDropped is the sum of RejectionsDropped and
+	// LogRecordsDropped.
 	EventsDropped uint64
+
+	// RejectionsDropped counts refusals that were not passed to OnReject
+	// because its queue was full. They are counted by reason all the
+	// same. Since v1.37.0.
+	RejectionsDropped uint64
+
+	// LogRecordsDropped counts log records that were not passed to the
+	// Logger's handler because their queue was full or Close found them
+	// queued. Since v1.37.0.
+	LogRecordsDropped uint64
 
 	// CallbacksAbandoned counts the goroutines that ran application code
 	// (OnReject, the Logger, the KeyProvider) when Close was called:
@@ -772,6 +798,8 @@ Stats counts transport activity. A frame is counted in Received before [Transpor
 ```go
 type Transport struct {
 
+	// the lane of Config.Logger
+
 	// seq is the send state: the number of the next SPDU (low 32 bits)
 	// and the ID of the key whose SPDU numbers are used up (high 32
 	// bits, 0 for none). One word, so that taking a number and marking
@@ -780,8 +808,7 @@ type Transport struct {
 	// verifyKeys is what the receive goroutine verifies with: a KeyRing
 	// itself, or keyCache over another provider; nil without keys.
 
-	// events queues refusals and diagnostics for the observer; nil
-	// without OnReject and Logger.
+	// events queues refusals for the observer; nil without OnReject.
 
 	// The workers that run application code; nil when not needed.
 

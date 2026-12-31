@@ -5,7 +5,6 @@ package rsession
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/netip"
 	"runtime/debug"
 	"sync"
@@ -21,8 +20,11 @@ import (
 // workers, each with a bounded queue that the receive goroutine never
 // waits on:
 //
-//   - the observer calls Config.OnReject and Config.Logger with the
-//     refusals and diagnostics of the receive goroutine;
+//   - the observer calls Config.OnReject with the refusals of the receive
+//     goroutine;
+//   - the log lane (internal/obs) hands the records of the transport to
+//     the handler of Config.Logger: it shares no queue and no goroutine
+//     with OnReject, and a handler that panics is recovered there;
 //   - the resolver looks up key IDs that the transport does not hold,
 //     one at a time;
 //   - the refresher looks up the keys the transport holds again, every
@@ -49,8 +51,7 @@ const (
 	// the key IDs it remembers as not held.
 	maxCachedKeys = 1024
 	maxKeyMisses  = 1024
-	// eventQueue bounds the refusals and diagnostics waiting for the
-	// observer.
+	// eventQueue bounds the refusals waiting for the observer.
 	eventQueue = 256
 	// keyLifetimes is how many refresh periods a looked-up key is used
 	// for without being confirmed by the provider.
@@ -159,29 +160,32 @@ func (t *Transport) stopWorkers() {
 		}
 		<-w.done
 	}
+	// Like the other workers, the log lane is not waited for: what it
+	// still holds is dropped, and a call in progress counted.
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = t.logs.Close(ended)
 }
 
-// event is a refusal (err wrapping one of the refusal errors, reject
-// true) or a diagnostic of the receive goroutine for the observer.
+// event is a refusal, for the observer; err wraps one of the refusal
+// errors.
 type event struct {
-	reject bool
-	from   netip.AddrPort
-	err    error
-	level  slog.Level
-	msg    string
+	from netip.AddrPort
+	err  error
 }
 
-// report queues ev for the observer, or counts it in Stats.EventsDropped
-// when the queue is full. Without OnReject and Logger there is no
-// observer.
+// report logs a refusal and queues it for the observer, or counts it in
+// Stats.RejectionsDropped when the queue is full. Without OnReject there
+// is no observer.
 func (t *Transport) report(ev event) {
+	t.logger.Debug("rsession: SPDU refused", "from", ev.from, "error", ev.err)
 	if t.events == nil {
 		return
 	}
 	select {
 	case t.events <- ev:
 	default:
-		t.eventsDropped.Add(1)
+		t.rejectionsDropped.Add(1)
 	}
 }
 
@@ -192,21 +196,10 @@ func (t *Transport) observe() {
 		case <-t.closed:
 			return
 		case ev := <-t.events:
-			if !t.call(t.observer, func() { t.deliver(ev) }) {
+			if !t.call(t.observer, func() { t.cfg.OnReject(ev.from, ev.err) }) {
 				return
 			}
 		}
-	}
-}
-
-func (t *Transport) deliver(ev event) {
-	if !ev.reject {
-		t.logger.Log(context.Background(), ev.level, ev.msg, "error", ev.err)
-		return
-	}
-	t.logger.Debug("rsession: SPDU refused", "from", ev.from, "error", ev.err)
-	if t.cfg.OnReject != nil {
-		t.cfg.OnReject(ev.from, ev.err)
 	}
 }
 

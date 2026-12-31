@@ -162,8 +162,12 @@ func TestWorkers_SubscriberObservationsOffWorkers(t *testing.T) {
 				default:
 					t.Errorf("Run has not returned after Close while the %s blocks", o.name)
 				}
-				if held := g.maxHeldCalls(); held > 1 {
-					t.Errorf("the %s held %d goroutines at once, want at most 1", o.name, held)
+				limit := 1
+				if o.name == "Metrics" {
+					limit = 2 // frames and anomalies (OBS-R03)
+				}
+				if held := g.maxHeldCalls(); held > limit {
+					t.Errorf("the %s held %d goroutines at once, want at most %d", o.name, held, limit)
 				}
 			})
 		})
@@ -204,8 +208,12 @@ func TestWorkers_PublisherObservationsOffWorkers(t *testing.T) {
 				if n := st.Frames + st.SendErrors; n < 900 {
 					t.Errorf("%d frames in 1 s at 1000/s while the %s blocks", n, o.name)
 				}
-				if held := g.maxHeldCalls(); held > 1 {
-					t.Errorf("the %s held %d goroutines at once, want at most 1", o.name, held)
+				limit := 1
+				if o.name == "Metrics" {
+					limit = 2 // frames and anomalies (OBS-R03)
+				}
+				if held := g.maxHeldCalls(); held > limit {
+					t.Errorf("the %s held %d goroutines at once, want at most %d", o.name, held, limit)
 				}
 				g.open()
 				cancel()

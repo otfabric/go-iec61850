@@ -16,6 +16,12 @@ import (
 // Metrics receives counters from publishers and subscribers. Embed
 // [NopMetrics] to implement only the hooks you need.
 //
+// The calls that report an anomaly, FrameDropped (except "filtered") and
+// Event, have a queue of the same size
+// and a goroutine of their own (since v1.37.0): frames as usual, and a method
+// that does not return for them, neither take their place nor hold them
+// back. An implementation is therefore called from two goroutines.
+//
 // The methods are never called on the goroutine that sends or receives
 // frames, nor on the supervision goroutine: each call is queued, in
 // order, for a goroutine of the publisher or subscriber that makes the
@@ -78,11 +84,13 @@ const DefaultObservationQueue = 1024
 // ObservationStats counts the observations of a publisher or subscriber:
 // its [Metrics] calls and the records of its Logger.
 //
-// Both are delivered off the sending and receiving goroutines, each in
-// order on a goroutine of its own that is started when an observation is
-// queued and ends when none is left: the Metrics calls through a queue
-// of ObservationQueue calls, the log records through a queue of 256.
-// The two are not ordered with respect to each other. The Logger's
+// All are delivered off the sending and receiving goroutines, in three
+// queues, each in order on a goroutine of its own that is started when an
+// observation is queued and ends when none is left: the Metrics calls
+// through a queue of ObservationQueue calls, those that report an anomaly
+// (see [Metrics]) through another of that size, and the log
+// records through a queue of 256. The three are not ordered with respect
+// to each other. The Logger's
 // handler (Enabled, Handle, WithAttrs, WithGroup) runs only on the
 // delivering goroutine: a record is queued unless the handler declined
 // its level when last asked, less than a second ago (so a level enabled
@@ -112,6 +120,15 @@ type ObservationStats struct {
 	// Abandoned is the number of closes that stopped waiting for the
 	// observations because their bound ended first.
 	Abandoned uint64
+
+	// SecurityDropped is the number of Metrics calls that report an
+	// anomaly (see [Metrics]) among Dropped. Since v1.37.0.
+	SecurityDropped uint64
+
+	// AbandonedRunning is the number of Metrics calls and log handler
+	// calls that a close stopped waiting for and that have not returned
+	// yet. Since v1.37.0.
+	AbandonedRunning int
 }
 
 // obsOp is a Metrics method.
@@ -143,10 +160,12 @@ type observation struct {
 type observer struct {
 	m         Metrics
 	lane      *obs.Lane[observation] // nil without Metrics
+	security  *obs.Lane[observation] // the anomalies (see Metrics); nil without Metrics
 	logs      *obs.Logs
 	log       *slog.Logger
 	recovered *atomic.Uint64 // CallbacksRecovered of the owner; may be nil
-	cur       obsOp          // the call being delivered (lane goroutine only)
+	// The call each lane delivers (that lane's goroutine only).
+	cur, curSecurity obsOp
 }
 
 func newObserver(m Metrics, logger *slog.Logger, queue int, recovered *atomic.Uint64) *observer {
@@ -154,13 +173,16 @@ func newObserver(m Metrics, logger *slog.Logger, queue int, recovered *atomic.Ui
 	o.logs = obs.NewLogs(logger, nil)
 	o.log = o.logs.Logger()
 	if m != nil {
-		o.lane = obs.New(queue, o.deliver, o.panicked, o.exited)
+		o.lane = obs.New(queue, func(ob observation) { o.deliver(&o.cur, ob) },
+			func(v any, stack []byte) { o.panicked(o.cur, v, stack) }, func() { o.exited(o.cur) })
+		o.security = obs.New(queue, func(ob observation) { o.deliver(&o.curSecurity, ob) },
+			func(v any, stack []byte) { o.panicked(o.curSecurity, v, stack) }, func() { o.exited(o.curSecurity) })
 	}
 	return o
 }
 
-func (o *observer) deliver(ob observation) {
-	o.cur = ob.op
+func (o *observer) deliver(cur *obsOp, ob observation) {
+	*cur = ob.op
 	switch ob.op {
 	case opFrameSent:
 		o.m.FrameSent(ob.ref, ob.n)
@@ -175,23 +197,30 @@ func (o *observer) deliver(ob observation) {
 	}
 }
 
-func (o *observer) panicked(v any, stack []byte) {
+func (o *observer) panicked(op obsOp, v any, stack []byte) {
 	if o.recovered != nil {
 		o.recovered.Add(1)
 	}
-	o.log.Error("sv: Metrics callback recovered", "hook", obsOpNames[o.cur], "value", panicval.String(v), "stack", string(stack))
+	o.log.Error("sv: Metrics callback recovered", "hook", obsOpNames[op], "value", panicval.String(v), "stack", string(stack))
 }
 
-func (o *observer) exited() {
+func (o *observer) exited(op obsOp) {
 	if o.recovered != nil {
 		o.recovered.Add(1)
 	}
-	o.log.Error("sv: Metrics callback called runtime.Goexit", "hook", obsOpNames[o.cur])
+	o.log.Error("sv: Metrics callback called runtime.Goexit", "hook", obsOpNames[op])
 }
 
 func (o *observer) put(ob observation) {
 	if o.lane != nil {
 		o.lane.Put(ob)
+	}
+}
+
+// putSecurity queues a call that reports an anomaly (see [Metrics]).
+func (o *observer) putSecurity(ob observation) {
+	if o.security != nil {
+		o.security.Put(ob)
 	}
 }
 
@@ -208,24 +237,43 @@ func (o *observer) asduReceived(svID string) {
 }
 
 func (o *observer) frameDropped(reason string) {
-	o.put(observation{op: opFrameDropped, ref: reason})
+	ob := observation{op: opFrameDropped, ref: reason}
+	if reason == reasonFiltered {
+		o.put(ob) // a frame for others: ordinary traffic
+		return
+	}
+	o.putSecurity(ob)
 }
 
 func (o *observer) event(svID string, kind EventKind, dropped bool) {
-	o.put(observation{op: opEvent, ref: svID, kind: kind, flag: dropped})
+	o.putSecurity(observation{op: opEvent, ref: svID, kind: kind, flag: dropped})
 }
 
 func (o *observer) stats() ObservationStats {
 	st := o.logs.Stats()
+	_, running := o.logs.CallsAbandoned()
+	var security obs.Stats
 	if o.lane != nil {
-		st = st.Add(o.lane.Stats())
+		security = o.security.Stats()
+		st = st.Add(o.lane.Stats()).Add(security)
+		for _, l := range []*obs.Lane[observation]{o.lane, o.security} {
+			_, r := l.CallsAbandoned()
+			running += r
+		}
 	}
-	return ObservationStats(st)
+	return ObservationStats{
+		Delivered: st.Delivered, Dropped: st.Dropped, Recovered: st.Recovered,
+		Exited: st.Exited, Abandoned: st.Abandoned,
+		SecurityDropped: security.Dropped, AbandonedRunning: running,
+	}
 }
 
 func (o *observer) flush(ctx context.Context) error {
 	if o.lane != nil {
 		if err := o.lane.Flush(ctx); err != nil {
+			return err
+		}
+		if err := o.security.Flush(ctx); err != nil {
 			return err
 		}
 	}
@@ -248,6 +296,7 @@ func stampSource(clock func() (time.Time, uint8), now func() time.Time, tq uint8
 func (o *observer) shut() {
 	if o.lane != nil {
 		o.lane.Shut()
+		o.security.Shut()
 	}
 	o.logs.Shut()
 }
@@ -256,7 +305,12 @@ func (o *observer) shut() {
 func (o *observer) close(ctx context.Context) error {
 	var err error
 	if o.lane != nil {
-		err = o.lane.Close(ctx)
+		// The anomalies first: ordinary calls that do not return take
+		// none of their time.
+		err = o.security.Close(ctx)
+		if e := o.lane.Close(ctx); e != nil && err == nil {
+			err = e
+		}
 	}
 	if e := o.logs.Close(ctx); e != nil && err == nil {
 		err = e

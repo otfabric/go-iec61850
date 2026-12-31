@@ -88,6 +88,14 @@ func (x *Logs) Stats() Stats {
 	return x.lane.Stats()
 }
 
+// CallsAbandoned is [Lane.CallsAbandoned] of the lane.
+func (x *Logs) CallsAbandoned() (total uint64, running int) {
+	if x == nil || x.lane == nil {
+		return 0, 0
+	}
+	return x.lane.CallsAbandoned()
+}
+
 // Flush is [Lane.Flush] of the lane.
 func (x *Logs) Flush(ctx context.Context) error {
 	if x == nil || x.lane == nil {

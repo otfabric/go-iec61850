@@ -390,8 +390,10 @@ warnings.
 
 Since v1.32.0 neither is called on the goroutines that send, receive or
 supervise frames: the `Metrics` calls are queued for a goroutine of the
-publisher or subscriber (`ObservationQueue`, default 1024 calls) and the
-log records for another (256 records); a full queue drops and counts in
+publisher or subscriber (`ObservationQueue`, default 1024 calls; those
+that report an anomaly, `FrameDropped` except `filtered` and `Event`, have
+a queue and a goroutine of their own since v1.37.0) and the log records
+for another (256 records); a full queue drops and counts in
 `ObservationStats().Dropped`, and `FlushObservations` waits for the
 queue. `Subscriber.Counters()` counts every frame and event without
 application code. `Now` and `Clock` are read on a sampler goroutine, so
@@ -473,7 +475,7 @@ to zero allocations.
   `security` and the reserved fields are carried opaquely. Authenticated
   SV is available over UDP as R-SV with package `rsession`
   ([GOOSE.md](GOOSE.md#r-goose-and-r-sv-over-udp)); interop with
-  dscsystems runs in CI (iec61850-interop v1.5.0). Layer-2 IEC 62351-6
+  dscsystems runs in CI (iec61850-interop v1.8.1). Layer-2 IEC 62351-6
   is **open, to do** (needs the specification). No IEC 62351-9 key
   management.
 - No unicast SV (USVCB) on the server; no SCL `multicast="false"`

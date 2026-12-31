@@ -365,7 +365,7 @@ func TestAuthorizer_FailureNeverGrants(t *testing.T) {
 
 // A decision allowed after the request's context ended refuses.
 func TestServerSecurity_DecideAfterContext(t *testing.T) {
-	sec := &serverSecurity{authorize: func(context.Context, AuthorizationRequest) error { return nil }, logger: discardLogger()}
+	sec := &serverSecurity{authorize: func(context.Context, AuthorizationRequest) error { return nil }, logger: discardLogger(), maxPending: 1}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := sec.decide(ctx, AuthorizationRequest{}); !errors.Is(err, ErrDecisionEnded) {

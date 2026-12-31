@@ -666,9 +666,8 @@ func TestPublisherSendErrors(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Errorf("Run: %v", err)
 	}
-	if m.errs.Load() == 0 {
-		t.Error("SendError metric")
-	}
+	// The metric comes from the observer's goroutine, after the counter.
+	waitFor(t, func() bool { return m.errs.Load() > 0 })
 	// ErrClosed from the transport stops Run.
 	p2, _ := NewPublisher(&failTransport{Transport: hub.NewPort(MAC{}), err: ErrClosed}, pubConfig())
 	if err := p2.Run(context.Background()); !errors.Is(err, ErrClosed) {
